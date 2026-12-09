@@ -84,7 +84,7 @@ If a tool can read a file on demand, it can use these skills. Give it `adapters/
 
 ## Verify the install
 
-- The index lists **48** skills.
+- The index lists **50** skills.
 - Every `SKILL.md` starts with `---` on line 1 (no BOM - a byte-order mark breaks YAML parsing; the adapter script strips one, but some tools do not).
 - A spot check: ask the agent to load `senior-code-review` and confirm it returns the procedure, not a summary.
 
