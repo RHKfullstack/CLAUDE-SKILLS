@@ -1,161 +1,277 @@
 ---
 name: senior-data-migration-safety
-description: Make a schema or data migration safe - expand/contract ordering, reversibility, backfill batching, lock impact, compatibility with old and new code, and the restore drill that proves the backup.
+description: Use for any schema migration, backfill, index build, column drop or type change, and when a migration must run without downtime or be rolled back. Ships a gate that classifies each statement from its SQL and refuses an unmeasured lock.
 ---
 
 # Senior Data Migration Safety
 
-Review a schema or data change so it survives production: classify the DDL, prove the expand/contract ordering, measure lock impact on production-sized data, make the backfill idempotent, and verify the restore path rather than the backup job.
+Classify the change from its SQL, measure it on production-sized data, prove the ordering and the
+rollback — or refuse it. The gate is the review. A well-written paragraph is not.
 
-> **Stack:** for a Laravel/PHP + MySQL/Redis or React/Vite target, also load `stack-php-mysql` - it supplies the executable command for each phase below. Do not label a check `UNAVAILABLE` before checking that file.
+> **Engine scope.** The rules here are written for PostgreSQL and MySQL/MariaDB. The gate knows both;
+> it prints every rule it could not evaluate for the engine you declared, so a skipped rule is never
+> mistaken for a passing one.
+
+## A migration answer with no exit code is not an answer
+
+```powershell
+python <skill-base>/scripts/migration_gate.py --manifest MIGRATION-SAFETY.json --sql <migration-file-or-dir> [--sql ...]
+```
+
+`0` = PASS · `1` = REFUSED · `2` = the gate could not run.
+
+Three artefacts, and no review exists without all three:
+
+1. the **exit code**,
+2. the gate's **statements-parsed count** (a review of zero statements is the defect `MM12` names),
+3. the **manifest path** it was run against.
+
+The manifest is `templates/MIGRATION-SAFETY.json`, filled. The report is `templates/MIGRATION-SAFETY.md`,
+filled. `scripts/fixtures/` is the gate's own proof — one passing pair and five failing pairs, each
+isolating a different failure family — so re-running the gate against them is how you check you still
+understand what it refuses. Do not write "safe", "low risk", "measured", "reversible" or "no downtime" anywhere — not in a
+summary, a commit message, a PR body — unless the exit code is `0` and appears in the same answer.
+
+Write the answer from the gate's findings. When it exits `1`, the findings list *is* the answer: quote
+the rule ids and the remedies. Do not summarise past them into "merge after fixing nits".
 
 ## When this applies
 
-- A migration file, ORM model change, index, constraint, partition, or retention job is added or edited.
-- A backfill, data repair, denormalisation, encryption, or re-keying script is proposed.
-- A release contains a schema change, or a deploy order between code and data is being decided.
+- A migration file, ORM model change, index, constraint, partition or retention job is added or edited.
+- A backfill, data repair, denormalisation, encryption or re-keying script is proposed.
+- A release contains a schema change, or the deploy order between code and data is being decided.
 - Someone asks "is this migration safe?" or "how long will it lock?".
-- An irreversible change (rename, drop, type change, `NOT NULL` on existing data) is on the table.
+- An irreversible shape is on the table: rename, drop, truncate, type change, `NOT NULL` on existing rows.
 
 ## When it does not
 
-- The change touches no persistent state: a pure in-memory refactor or a new read-only view over unchanged tables.
-- The "migration" is a test fixture or an ephemeral CI database rebuilt from scratch on every run.
-- The engine is an embedded store with a documented atomic file swap and no concurrent readers; record that reasoning as the finding.
+- No persistent state changes: an in-memory refactor, or a read-only view over unchanged tables.
+- The "migration" is a test fixture or an ephemeral CI database rebuilt on every run.
+- The target is a fresh, empty database with no concurrent readers — say so in one line with the
+  evidence (row count, no traffic), because that reasoning is the finding.
 
-## Core rule
+## Classify by what the statement does, never by the filename
 
-Schema change is an engineering artifact with its own release cadence, not a side effect of a deploy ([Martin Fowler, Evolutionary Database Design](https://martinfowler.com/articles/evodb.html)). The safe ordering rule is expand/contract: add the new structure, dual-write, backfill, switch reads, stop writing the old structure, and drop it in a later release ([ParallelChange](https://martinfowler.com/bliki/ParallelChange.html)). Blue/green protects the code, not the data — with a shared database a code rollback leaves the new schema in place ([BlueGreenDeployment](https://martinfowler.com/bliki/BlueGreenDeployment.html)).
+Two buckets ("additive or destructive") is the defect this replaces: the required treatment has four
+shapes, and a table-rewriting `ALTER COLUMN … TYPE` is neither of the old two. The gate derives the
+class from the SQL itself — your classification in the manifest is checked against it, not trusted.
 
-State in every report: a check that was not executed is `PLANNED` or `UNAVAILABLE`, never `PASSED`.
+| Class | Shapes the gate derives it from | What it then forces |
+|---|---|---|
+| `additive` | `CREATE TABLE`; `ADD COLUMN` nullable or with a constant default; `CREATE INDEX CONCURRENTLY` | a release, a lock level, a source, a measurement |
+| `rewrite` | type change; `SET NOT NULL` or `ADD COLUMN … NOT NULL` without `DEFAULT`; volatile `DEFAULT`; `CREATE INDEX` without `CONCURRENTLY`; `DROP INDEX` without `CONCURRENTLY`; `ADD CONSTRAINT … CHECK/FOREIGN KEY` without `NOT VALID`; `CONCURRENTLY` inside a transaction block | the above, plus the full six-step sequence when it is also destructive, plus the lock budget comparison |
+| `destructive` | `DROP COLUMN`; `DROP TABLE`/`VIEW`; `RENAME`; `TRUNCATE` | the above, plus all six expand/contract releases, retrievable old values, and a named owner decision |
+| `data` | `UPDATE`/`DELETE` in a migration file; `INSERT … SELECT` | the batched-backfill block: batch key, size, sleep, second-run delta, restart evidence |
 
-## Phase 1 — Inventory and classify every schema and data change
+A one-release change is legitimate **for `additive` and `rewrite` alone**. `destructive` and `data`
+never fit in one release. "The column is unused" is not a classification — it is a claim the
+compatibility cells exist to disprove.
 
-1. Enumerate the migrations in the change set and their order: `git diff --name-only <base>...HEAD -- '*migrations*' '*migration*' '*.sql'`.
-2. Extract the actual statements, not the migration filename: read each file and list every `ALTER`, `CREATE`, `DROP`, `UPDATE`, `DELETE`.
-3. Classify each statement as additive (new nullable column, new table, new `CONCURRENTLY` index) or destructive (rename, drop, type change, `NOT NULL` backfill, constraint tightening, default change).
-4. Map each destructive statement to the release it lands in. Two releases minimum for anything destructive: one to add and dual-write, a later one to remove.
-5. Audit auto-generated migrations by hand. An ORM's generator can emit drop-and-recreate for a rename, silently discarding data.
-6. List every object touched beyond the one table: foreign keys, views, materialised views, triggers, grants, and application roles that must be able to use the new column.
-7. EVIDENCE: ordered statement list, additive/destructive classification, release mapping, the generated-migration review note, the dependent-object list.
+## Expand and contract
 
-## Phase 2 — Prove the expand/contract sequence across releases
+Required exactly when the gate derived a destructive statement; write `not applicable` otherwise. Six
+releases, each recorded in `expand_contract.*` with a release id, because a drop shipped beside its code
+change removes the rollback path and the data at the same time ([ParallelChange](https://martinfowler.com/bliki/ParallelChange.html)):
 
-1. Write the six steps explicitly with the migration file and release that owns each: add, dual-write, backfill, read-switch, stop-old-write, drop.
-2. Verify both compatibility cells during a rolling deploy: old code + new schema, and new code + old schema. Name the migration that each cell would break on.
-3. Confirm no single deploy contains both the code switch and the destructive step.
-4. Confirm the read-switch is reversible by a config or flag, not by a redeploy of the previous version.
-5. Confirm the drop step carries a date or a release number in the plan, not "later".
-6. Search the codebase for every reader and writer of the old structure and confirm each is migrated: `grep -rn '<table>\.<column>' src/`.
-7. EVIDENCE: the six-step table with file and release per step, the two compatibility cells, the reader/writer inventory with per-site status.
+| # | step | field |
+|---|---|---|
+| 1 | add the new structure | `add_release` |
+| 2 | dual-write | `dual_write_release` |
+| 3 | backfill | `backfill_release` |
+| 4 | switch reads behind a flag | `read_switch_release` + `read_switch_flag` |
+| 5 | stop writing the old structure | `stop_old_write_release` |
+| 6 | drop it | `drop_release` |
 
-## Phase 3 — Determine and measure lock impact on production-sized data
+`MM05` refuses six fields pointing at one release: a plan where every step is "R-next" is a plan where
+the drop ships with the add.
 
-1. For each statement, find the documented lock level and rewrite behaviour in the engine's own documentation — for Postgres, which `ALTER TABLE` forms take `ACCESS EXCLUSIVE` and which rewrite the table ([PostgreSQL: ALTER TABLE](https://www.postgresql.org/docs/current/ddl-alter.html), [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html)).
-2. Clone the table with a production-realistic row count and row width, plus concurrent traffic, then run the migration there and time it. A 1,000-row test proves nothing about a 200-million-row table.
-3. Observe blocking during the run: `SELECT * FROM pg_locks WHERE NOT granted;` and `SELECT pid, wait_event_type, wait_event, query FROM pg_stat_activity WHERE state <> 'idle';`.
-4. Set `lock_timeout` in the migration session so the statement fails fast instead of queueing every subsequent query behind it ([PostgreSQL: Lock Management](https://www.postgresql.org/docs/current/runtime-config-locks.html)).
-5. Create indexes with `CREATE INDEX CONCURRENTLY`, and confirm the migration runner does not wrap DDL in a transaction that breaks `CONCURRENTLY` ([PostgreSQL: CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html)).
-6. Record the wall-clock duration and the peak blocking window, and compare both against the service's acceptable degradation.
-7. EVIDENCE: engine-doc citation per statement, measured duration and lock observations on production-sized data, the `lock_timeout` and `CONCURRENTLY` lines from the migration.
+**The two compatibility cells** are the whole point of the split, and both occur during a rolling
+deploy: old code + new schema, new code + old schema. Each gets `pass` or `fail` plus the evidence that
+decided it. A `fail` cell is allowed only with `compatibility.mitigation` naming how the window is
+avoided and who runs it — draining old pods, a deploy order, a read-only window. Blue/green protects the
+code, not the shared database; the code rolls back and the schema does not
+([BlueGreenDeployment](https://martinfowler.com/bliki/BlueGreenDeployment.html)).
 
-## Phase 4 — Make the backfill idempotent, resumable, and rate-limited
+## Lock impact: you measure it, and the budget is not yours to invent
 
-1. Read the backfill script and identify its batch key, batch size, and commit boundary. One transaction over the whole table produces a WAL burst and a rollback longer than the migration.
-2. Prove idempotency by running it twice on the clone and comparing row counts; the second run shows zero changed rows.
-3. Prove resumability by killing the job mid-run and restarting it; the record count must continue from where it stopped without double-applying.
-4. Confirm the transform is deterministic and free of wall-clock or `random()` input, or that such input is materialised before the batch loop.
-5. Rate-limit the batch: sleep between batches or throttle on replica lag, and record the parameter.
-6. Confirm the backfill handles rows written concurrently with it — new rows created after the batch cursor passed, and rows updated during the swap.
-7. EVIDENCE: batch parameters from the script, two-run row counts, the kill/restart transcript, the throttle setting.
+For each statement, record the lock level **and the engine-documentation URL** that states it
+(`statements[].lock_level`, `statements[].source`). The gate will not accept a lock level from memory,
+and it will not accept a budget from itself: `budget.max_lock_seconds` is the service owner's number and
+`budget.source` is where they wrote it down. `MM04` refuses the change when a measured peak exceeds it.
 
-## Phase 5 — Budget for bloat, WAL, and replication lag
+Then the measurement that is actually a measurement:
 
-1. Treat a bulk `UPDATE` as a capacity event, not only a data event: every touched row leaves a dead tuple ([PostgreSQL: Routine Vacuuming](https://www.postgresql.org/docs/current/routine-vacuuming.html)).
-2. Measure dead tuples and table size before and after on the clone: `SELECT n_dead_tup, n_live_tup, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables WHERE relname = '<table>';`.
-3. Confirm autovacuum settings can absorb the write rate, or schedule an explicit `VACUUM (ANALYZE)` after the batch window.
-4. Estimate WAL volume for the change and confirm the archive and replica links can carry it; check replica lag during the test run.
-5. Confirm the change does not hold a long-lived snapshot that blocks vacuum on a busy table.
-6. Record the disk-growth headroom needed at peak, not only at the end state.
-7. EVIDENCE: dead-tuple and size measurements before/after, autovacuum settings or the manual vacuum step, WAL estimate, observed replica lag, disk headroom figure.
+- `target_table.production_row_count` and `clone_row_count` are both required, and `MM03` refuses the
+  manifest when the clone is smaller than production — the ratio is printed, so "1,000 rows against
+  200,000,000" is on the record instead of implied. A duration measured on a laptop database does not
+  transfer, and this is the check that says so.
+- `statements[].measured_duration_ms` and `measured_peak_blocked_seconds` are the observed numbers.
+  Asserting them from the schema shape is `MM01`.
+- `lock_timeout` is the cheapest control in the domain: without it the DDL waits behind any long
+  transaction and every later query queues behind the DDL, so the outage is caused by the lock request
+  rather than the migration. `MM14` refuses DDL that takes a real lock with no statement setting it.
 
-## Phase 6 — Verify reversibility, or declare it irreversible
+Create indexes with `CREATE INDEX CONCURRENTLY`, and keep it out of a transaction block: a plain build
+locks out writes for its whole duration, and `CONCURRENTLY` **cannot** run inside a transaction
+([PostgreSQL: CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html)). A normal
+`DROP INDEX` takes an `ACCESS EXCLUSIVE` lock; `CONCURRENTLY` is the way out
+([PostgreSQL: DROP INDEX](https://www.postgresql.org/docs/current/sql-dropindex.html)). Tell the gate
+whether your runner wraps DDL (`migration.runner_wraps_ddl_in_transaction`) — `MM13` refuses the
+combination, because it is a run-time error rather than a style question.
 
-1. Run the down-migration after the up-migration on the clone, then compare the schema (`pg_dump --schema-only` diff) and a sample of rows against the pre-migration snapshot.
-2. Where a down-migration does not exist, state that plainly in the release record: the change is forward-only and the rollback plan is a restore.
-3. Confirm a restore-based rollback has a measured duration, since it sets the worst-case recovery time.
-4. Verify the backup was taken immediately before the change and that its timestamp is inside the release window.
-5. For a type change or column drop, confirm the old values exist somewhere retrievable (a shadow column, an archive table, or the verified backup) before the destructive step runs.
-6. Record the explicit decision and its owner for any irreversible step, rather than leaving it implicit in the migration tool's behaviour.
-7. EVIDENCE: down-migration result with schema and row comparison, or the irreversibility statement; backup timestamp; the owner decision.
+Two shapes people get wrong, both now refused:
 
-## Phase 7 — Verify the restore path, not the backup job
+- **`ADD COLUMN … DEFAULT`** takes the fast path only for a constant default; a volatile one
+  (`random()`, `gen_random_uuid()`, `clock_timestamp()`, `nextval()`) updates and rewrites every row
+  ([PostgreSQL: ALTER TABLE](https://www.postgresql.org/docs/current/ddl-alter.html)).
+- **`NOT NULL`** on existing data has to be checked against every row, and the statement fails outright
+  on an existing `NULL`. Add it nullable, backfill, `ADD CONSTRAINT … CHECK (col IS NOT NULL) NOT VALID`,
+  `VALIDATE CONSTRAINT`, then `SET NOT NULL` — or add it with a non-volatile default.
 
-1. Restore the most recent backup into a scratch database: `pg_restore --clean --if-exists -d <scratch> <dump>` ([pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html), [pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)).
-2. Run a real query against the restored database and compare a checksum or row count against the source. "Backups exist" is not a recovery capability ([Google SRE — Data Integrity](https://sre.google/sre-book/data-integrity/)).
-3. Time the restore and record the number; it is the RTO the migration inherits.
-4. Confirm the backup was taken with a tool and flags that capture everything this change touches — roles, extensions, sequences, large objects.
-5. Confirm the backup is stored somewhere the application role and its credentials do not reach, so an application-level compromise does not also destroy the recovery path.
-6. Re-run the restore drill after the change lands, because the schema moved.
-7. EVIDENCE: the restore command, its query output, the measured duration, the backup tool and flags, the storage-location note.
+## Backfill: batched, idempotent, resumable
 
-## Phase 8 — Gate the next migration and record the release order
+Required exactly when the gate derived a `data` statement. One transaction over the whole table is a
+single WAL burst and a rollback longer than the migration; `MS08` refuses the unbounded form outright.
 
-1. Add a migration linter to CI so the next engineer is gated too: [Squawk](https://squawkhq.com/) for Postgres, [strong_migrations](https://github.com/ankane/strong_migrations) for Rails, [Flyway](https://documentation.red-gate.com/flyway) for versioned ordering and dry runs.
-2. Confirm the linter job is required by branch protection, not advisory.
-3. Write the deploy order as a table the deployer will see: migration, then service A, then service B, with the compatibility cell each step depends on.
-4. For a very large table, document the online schema-change path and cut-over: [gh-ost](https://github.com/github/gh-ost) with a throttle tied to replica lag, and the pause/abort procedure.
-5. Record the abort criteria in advance: the lag threshold, the blocking duration, and the error rate that triggers a cut-over abort.
-6. Attach the evidence bundle from Phases 3 through 7 to the release record so the on-call responder has the numbers.
-7. EVIDENCE: the CI linter configuration line, branch-protection proof, the deploy-order table, the gh-ost throttle parameters and abort criteria.
+| field | what it must contain |
+|---|---|
+| `backfill.batch_key` | the column or cursor the batches advance on |
+| `backfill.batch_size`, `backfill.sleep_ms` | numbers, not adjectives, and a commit boundary per batch |
+| `backfill.throttle_basis` | what the throttle is tied to: replica lag, rows/second |
+| `backfill.second_run_changed_rows` | `0` — run it twice on the clone and count |
+| `backfill.restart_continuity` | `pass` plus the transcript path from a kill/restart |
+
+A backfill that also races rows written concurrently with it is not proven by any of the above: name
+how new rows and in-flight updates are handled in the restart evidence. `MW02` warns when a bulk write
+has no `ANALYZE` after it, because the planner keeps pre-change statistics.
+
+## Reversibility and the restore drill
+
+`reversibility.class` is `reversible-down` or `forward-only-restore`. There is no third value, and
+"we will figure it out" is not one of the two.
+
+- **`reversible-down`** — run the down-migration on the clone and record it in `down_result`. Where a
+  destructive statement is present, `old_values_retrievable` must be `pass` with the location of the
+  values: a shadow column, an archive table, a verified backup. Once the drop runs they are gone.
+- **`forward-only-restore`** — state it plainly in `forward_only_reason`; the rollback plan *is* a
+  restore. Then prove the restore: `restore_drill.command`, `ran_at`, `duration_seconds`,
+  `verification_query`, `observed`. A restore that was never run is a hypothesis, and the RTO it would
+  have measured is the worst-case recovery time this change inherits. "Backups exist" is not a recovery
+  capability ([Google SRE — Data Integrity](https://sre.google/sre-book/data-integrity/)).
+- **The owner decision** — any irreversible step needs `owner_decision.decided_by`, `decided_at` and
+  `text`. A decision in a chat thread is not a record; this is the field that makes it discoverable by
+  someone who was not on the call.
+
+## Stop conditions
+
+Stop and refuse — do not approximate, do not ship — on any of these:
+
+1. The gate exits `1` and the finding is not resolved. Every rule's remedy is in its own output.
+2. The gate exits `2`: the migration has no review. A missing manifest, an unknown engine, a `--sql`
+   path that parses nothing.
+3. `MM03` refuses the measurement: no production-sized clone is available. Re-measuring on a laptop is
+   not a workaround, it is the failure mode.
+4. `MM04` refuses the budget: the measured lock exceeds what the service tolerates. Reduce the lock,
+   split the release, or have the budget's owner change it and record the new `budget.source`.
+5. A destructive statement has no named owner decision. You cannot accept an irreversible step on
+   someone else's behalf.
+6. The engine version is unrecorded or the engine is not PostgreSQL/MySQL. The lock rules are
+   version-shaped; an unversioned answer is a guess wearing a citation.
+7. A rule is marked "not evaluated" in the gate output and you were about to call the migration safe
+   anyway. A skipped rule is not a passing rule.
+
+## The verdict
+
+One of three, in that word, with the exit code beside it:
+
+- **PASS** — gate exit `0`, report filled, manifest path named.
+- **REFUSED** — gate exit `1`. Quote the rule ids and the remedies. This is a complete answer; it is
+  not a request for more information.
+- **UNAVAILABLE** — a check could not run (no clone, no engine access). Name the exact command that
+  would run it and label every dependent claim `PLANNED` or `UNAVAILABLE`. Never `PASSED`.
 
 ## Definition of done
 
-- Every destructive statement is split across at least two releases, or carries a written owner decision.
-- Lock level and duration were measured on production-sized data, not asserted from the schema shape.
-- The backfill ran twice with the second run showing zero changes, and survived a restart.
-- The restore drill was executed against the latest backup and a query was run on the restored data.
-- Every unexecuted check is labelled `PLANNED` or `UNAVAILABLE` with its exact command.
+- Gate exit `0` on the manifest and SQL that actually ship, with the statements-parsed count quoted.
+- Every statement the gate derived is classified in `statements[]`, with a lock level and its source URL.
+- The measurement came from a clone at least as large as production, and both row counts are recorded.
+- `DROP`/`RENAME`/`TRUNCATE` paths carry all six releases, retrievable old values, and a named owner.
+- Any `data` statement carries a batch key, a numeric batch size, `0` changed rows on the second run,
+  and restart evidence.
+- The restore drill was run, timed and verified by a query against the restored copy — or the class is
+  `reversible-down` with a tested down-migration.
 
-## Evidence to record
+## Handoffs — do not do these here
 
-| Phase | Artifact |
+| Concern | Owner |
 |---|---|
-| 1 | Ordered statement list; additive/destructive classification; release mapping; dependent-object list |
-| 2 | Six-step expand/contract table; the two rolling-deploy compatibility cells; reader/writer inventory |
-| 3 | Engine-doc citation per statement; measured duration and lock observations; `lock_timeout`/`CONCURRENTLY` lines |
-| 4 | Batch parameters; two-run row counts; kill/restart transcript; throttle setting |
-| 5 | Dead tuples and table size before/after; autovacuum settings; WAL estimate; replica lag; headroom |
-| 6 | Down-migration result with schema/row comparison, or the irreversibility statement; backup timestamp |
-| 7 | Restore command and its query output; measured duration; backup flags; storage-location note |
-| 8 | Linter configuration; branch-protection proof; deploy-order table; gh-ost throttle and abort criteria |
+| Is the schema good — keys, types, indexes, normalisation, constraint choice | `senior-database-design` |
+| Wiring the gate into CI, branch protection, making the job required | `senior-quality-gate` |
+| Deploy go/no-go, the runbook, abort criteria, capacity, observability during the window | `senior-release-gate` |
+| Whether the tests prove the new code path around the migration | `senior-test-adequacy` |
+| Whether a PII column, an encryption key or a retention rule is handled correctly | `senior-app-security` |
+| Where the manifest, report and fixtures live in the repo | `organizer` |
+
+This skill owns one thing: **whether applying this change is safe, in what order, measured how, and
+recoverable by what.** It does not own whether the resulting schema is a good design.
+
+## What the gate cannot check
+
+State these as `UNAVAILABLE` with the command that would answer them — never let a green gate imply
+them:
+
+- Whether the numbers in the manifest are true. The gate checks consistency, presence and arithmetic
+  (`clone >= production`, `peak <= budget`); a fabricated `0.01 s` passes every field. Only the
+  person who watched the run can attest it.
+- Dead tuples, bloat, disk headroom and replica lag after a bulk write. Measure on the clone:
+  `SELECT n_dead_tup, n_live_tup, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables WHERE relname = '<table>';`
+- Whether a `ILIKE`-free index, a partition strategy or a retention job affects the plan. That is
+  `senior-database-design`.
+- Whether the application role holds the privilege on a new column, and whether a BI extract, CDC
+  stream or replication slot still reads the old shape. The compatibility cells are where you record
+  what you found; the gate cannot see outside the migration.
 
 ## Failure modes a naive reviewer misses
 
-1. **"It was instant on my machine."** The development database has 1,000 rows and one connection; the production table has a hundred million rows and continuous writes.
-2. **Lock-queue pileup.** The DDL waits behind a long-running application transaction and every subsequent query queues behind the DDL. The outage is caused by the lock request, not the migration.
-3. **A single-transaction backfill** on a large table: WAL explosion, replica lag, and a rollback that runs longer than the migration itself.
-4. **`NOT NULL` or a volatile default added in the same step as the column**, which forces a full table rewrite on engines that do not have a fast path for it.
-5. **Dropping the old column in the same release as the code change**, which removes the rollback path and the data at the same time.
-6. **Blue/green with a shared database.** The code rolls back, the schema does not, and the old build meets a schema it was never tested against.
-7. **A generated migration reviewed as generated code.** A rename emitted as drop-plus-add discards the column values with no warning at review time.
-8. **A backfill that is not idempotent**, so a retried job double-applies a transformation and the second pass corrupts the rows the first pass fixed.
-9. **Vacuum and bloat ignored.** The migration reports success, and the database is slow and out of disk headroom for a week.
-10. **Backups verified by job exit code.** The first real restore happens during the incident, against a file nobody has ever opened.
-11. **Foreign keys, grants, and role privileges forgotten.** The column exists, the application role has no privilege on it, and the deploy fails after the schema changed.
-12. **Readers outside the service.** BI extracts, CDC streams, replication slots, and a data warehouse schema all depend on the old shape and are discovered after the drop.
+1. **"It was instant on my machine."** 1,000 rows and one connection against 200 million rows and
+   continuous writes — `MM03` is the check that stops this sentence reaching the record.
+2. **Lock-queue pileup.** The DDL waits behind a long application transaction and every later query
+   queues behind the DDL. The outage is the lock request, not the migration — `MM14`.
+3. **The drop shipped with the code change.** The rollback path and the data leave in the same release
+   — `MS01` + `MM05`.
+4. **A generated migration reviewed as generated code.** An ORM emits a rename as drop-plus-add, and
+   the values are discarded with no warning at review time — `MS01`/`MS09`.
+5. **A backfill that is not idempotent.** A retried job re-applies the transform to rows the first pass
+   already converted — `MM06` (`second_run_changed_rows` must be `0`).
+6. **Backups verified by job exit code.** The first real restore happens during the incident, against a
+   file nobody opened — `MM07` and the drilled `restore_drill`.
+7. **The measurement is real but the conclusion is not.** A 40 ms index build on a quiet clone says
+   nothing about the same build under write traffic. Record the concurrent traffic in
+   `target_table.clone_environment`; the gate cannot infer it.
 
 ## Sources
 
-- [Martin Fowler — Evolutionary Database Design](https://martinfowler.com/articles/evodb.html) — versioned, incremental schema change as an artifact.
-- [Martin Fowler — ParallelChange (expand/contract)](https://martinfowler.com/bliki/ParallelChange.html) — the ordering rule that makes a rename safe across deploys.
-- [Martin Fowler — BlueGreenDeployment](https://martinfowler.com/bliki/BlueGreenDeployment.html) — what it does and does not protect, including the shared-database case.
-- [PostgreSQL — ALTER TABLE](https://www.postgresql.org/docs/current/ddl-alter.html) — which forms rewrite and which lock exclusively.
-- [PostgreSQL — Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html) and [Lock Management](https://www.postgresql.org/docs/current/runtime-config-locks.html) — lock levels and `lock_timeout`.
-- [PostgreSQL — CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) — `CONCURRENTLY` and its transaction constraint.
-- [PostgreSQL — Routine Vacuuming](https://www.postgresql.org/docs/current/routine-vacuuming.html) — dead tuples and bloat from bulk updates.
-- [PostgreSQL — pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html) and [pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html) — backup and restore commands used in the drill.
-- [Google SRE Book — Data Integrity](https://sre.google/sre-book/data-integrity/) — defence in depth and restore verification.
-- [gh-ost](https://github.com/github/gh-ost) — online schema change with replica-lag throttling and cut-over.
-- [Squawk](https://squawkhq.com/) and [strong_migrations](https://github.com/ankane/strong_migrations) — CI gates against lock-taking and rewriting DDL.
-- [Flyway](https://documentation.red-gate.com/flyway) — versioned migration ordering, dry runs, and repeatable migrations.
+Verified in this plugin's build on 2026-12-10:
+
+- [PostgreSQL — ALTER TABLE](https://www.postgresql.org/docs/current/ddl-alter.html) — constant default
+  takes the fast path, a volatile default updates every row, `SET NOT NULL` is checked immediately,
+  a type change needs an implicit cast. Fetched, quoted above.
+- [PostgreSQL — CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) — a plain
+  build locks out writes, `CONCURRENTLY` cannot run in a transaction block, a failed concurrent build
+  leaves an invalid index. Fetched, quoted above.
+- [PostgreSQL — DROP INDEX](https://www.postgresql.org/docs/current/sql-dropindex.html) — a normal drop
+  takes `ACCESS EXCLUSIVE`; `CONCURRENTLY` cannot run in a transaction block. Fetched, quoted above.
+- [Martin Fowler — ParallelChange](https://martinfowler.com/bliki/ParallelChange.html) — the
+  expand/contract ordering rule. [Evolutionary Database Design](https://martinfowler.com/articles/evodb.html)
+  and [BlueGreenDeployment](https://martinfowler.com/bliki/BlueGreenDeployment.html) — schema change as
+  an artifact, and what blue/green does not protect.
+- [Google SRE Book — Data Integrity](https://sre.google/sre-book/data-integrity/) — a backup is verified
+  by a restore, not by its job status.
+- [PostgreSQL — Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html) and
+  [Lock Management](https://www.postgresql.org/docs/current/runtime-config-locks.html) — lock levels and
+  `lock_timeout`, cited as the source you record per statement rather than restated here.
+
+Carried from the previous revision, **not re-verified in this build**: the tooling list (Squawk,
+`strong_migrations`, Flyway, `gh-ost`) and every MySQL-specific lock level. The gate's MySQL branch
+covers the shape checks; for a MySQL lock level, record the `mysql` documentation URL you actually read
+in `statements[].source`.

@@ -4,13 +4,13 @@ Pick the section for your tool. Nothing here installs a dependency; the skills a
 
 ## Claude Code
 
-**Per project** — scoped to one repository:
+**Per project** - scoped to one repository:
 
 ```
 <project>/.claude/skills/<skill-name>/SKILL.md
 ```
 
-**Per user** — available in every project:
+**Per user** - available in every project:
 
 ```
 %USERPROFILE%\.claude\skills\<skill-name>\SKILL.md      # Windows
@@ -18,11 +18,11 @@ Pick the section for your tool. Nothing here installs a dependency; the skills a
 ```
 
 ```powershell
-# Windows: copy all 48
+# Windows: copy all 50
 Copy-Item -Recurse skills\* "$env:USERPROFILE\.claude\skills\"
 ```
 
-Restart Claude Code (or start a new session). Verify with `/skills` or by asking it to list the available skills — it should report 48.
+Restart Claude Code (or start a new session). Verify with `/skills` or by asking it to list the available skills - it should report 48.
 
 Also copy `adapters/CLAUDE.md` to the project root as `CLAUDE.md` if you want the routing index in project memory.
 
@@ -35,7 +35,7 @@ A skill must be uploaded as a **single zipped folder** containing `SKILL.md` at 
 Compress-Archive -Path skills\ui-design -DestinationPath ui-design.zip
 ```
 
-Then: **Settings → Capabilities → Skills → Upload**, and enable it. Repeat per skill you want active. Upload only what the account needs — there is no shared install.
+Then: **Settings → Capabilities → Skills → Upload**, and enable it. Repeat per skill you want active. Upload only what the account needs - there is no shared install.
 
 ## Claude Agent SDK
 
@@ -85,7 +85,7 @@ If a tool can read a file on demand, it can use these skills. Give it `adapters/
 ## Verify the install
 
 - The index lists **48** skills.
-- Every `SKILL.md` starts with `---` on line 1 (no BOM — a byte-order mark breaks YAML parsing; the adapter script strips one, but some tools do not).
+- Every `SKILL.md` starts with `---` on line 1 (no BOM - a byte-order mark breaks YAML parsing; the adapter script strips one, but some tools do not).
 - A spot check: ask the agent to load `senior-code-review` and confirm it returns the procedure, not a summary.
 
 ```powershell
@@ -94,7 +94,7 @@ Get-ChildItem skills -Directory | ForEach-Object {
   $p = Join-Path $_.FullName 'SKILL.md'
   $b = [System.IO.File]::ReadAllBytes($p)[0..2]
   $bom = ($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
-  "{0,-32} {1}" -f $_.Name, $(if ($bom) { 'BOM — fix' } else { 'ok' })
+ "{0,-32} {1}" -f $_.Name, $(if ($bom) { 'BOM - fix' } else { 'ok' })
 }
 ```
 

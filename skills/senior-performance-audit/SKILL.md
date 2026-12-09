@@ -1,170 +1,194 @@
 ---
 name: senior-performance-audit
-description: Audit performance by measurement - a baseline before any change, the real bottleneck rather than the suspected one, query and allocation analysis, load shape, and the regression guard that keeps the gain.
+description: Use when something is slow or expensive, before and after an optimisation, or when a performance claim needs a number. Ships a record the checker rejects when there is no before number, the runs drift in environment, or the claimed gain exceeds what the profile can attribute.
 ---
 
 # Senior Performance Audit
 
-Find and prove performance problems rather than guessing at them: define the measurement, capture a baseline, apply USE per resource, profile for the dominant stack, inspect the queries and the query count, test the cache for correctness, characterise overload and memory growth, and re-measure with the same command.
+Measure before changing, find the resource that is actually saturated rather than the one you suspect, and prove the change with the same command that produced the baseline — then prove what it cost elsewhere. A performance claim here is not a paragraph: it is a record file that a checker either accepts or rejects, and it is rejected when the before number is missing, when the two runs were made with different commands or in different environments, when the load generator was busier than the target, when the claim is stated as an average, when the promised gain exceeds what the profile can account for, or when nothing was measured to catch a regression.
 
-> **Stack:** for a Laravel/PHP + MySQL/Redis or React/Vite target, also load `stack-php-mysql` - it supplies the executable command for each phase below. Do not label a check `UNAVAILABLE` before checking that file.
+Paths below are relative to this skill's base directory (the loader reports it).
+
+## The three artifacts
+
+| Path | What it is | Gate |
+|---|---|---|
+| `templates/PERF-RECORD.json` | the record: subject, measurement, both runs, the bottleneck, the claim, the trade, the capacity model, the coverage decisions | copy it to your run and fill it; `scripts/check-perf-record.mjs` decides whether it may be cited |
+| `templates/PERF-REPORT.md` | the readable half, rendered from the record | every measured number in it must already be in the record |
+| `scripts/check-perf-record.mjs` + `scripts/check-perf-record.ps1` | the Class B artifact gate | exits non-zero; the PowerShell file is the CI/pre-commit entry point |
+
+Where the record lives: `.work/<run>/out/perf-record.json` for an audit that stays in the run, or `docs/perf/<iso-date>-<slug>/record.json` and committed when the team keeps performance records in the repo. Never the repository root. `organizer` owns artifact placement; this skill only decides the content.
+
+For a Laravel/PHP + MySQL/Redis or React/Vite target, `stack-php-mysql` supplies the concrete command for each stage; for any other language stack, `stack-index`. Load the matching one before telling yourself a step could not be executed.
+
+## The gate
+
+```powershell
+# before the first commit of the change — the pre-change gate
+node <base>\scripts\check-perf-record.mjs .work\<run>\out\perf-record.json --stage=baseline
+
+# before any number from this work is cited
+node <base>\scripts\check-perf-record.mjs .work\<run>\out\perf-record.json --stage=claim
+```
+
+Exit `0` = usable at that stage. Exit `1` = the record is invalid, and each failure prints as `[CODE] field.path: reason`. Exit `2` = the checker itself could not run (bad flag, missing file) — fix the invocation, never the record.
+
+What refusal means: **the claim does not exist yet.** An unfilled copy of the template is refused; so is a baseline record cited as proof of improvement, and so is a record whose numbers contradict each other. Filling a field with a plausible number to get past the gate is falsifying evidence, and the next person will re-run the command.
+
+| Code | Refused because |
+|---|---|
+| `[VAL]` | a claimed metric has no before value or no after value |
+| `[IDENT]` | the two runs differ in command, tool, host class, cpu/memory limit, database version or data state |
+| `[GEN]` | the load generator's utilisation is at or above the busiest measured resource — the run measured the client |
+| `[TAIL]` | the claim is stated at a mean; a claim must be stated at p90+ or max |
+| `[MATH]` | `claim.delta_pct` does not equal the two recorded values |
+| `[VERDICT]` | the verdict contradicts the numbers at the declared noise floor (default ±5%, `claim.noise_floor_pct`) |
+| `[AMD]` | the promised gain exceeds the share of measured time the changed stack accounts for, and the excess is not itemised in `claim.beyond_bottleneck` |
+| `[GUARD]` `[REG]` | fewer than two measured guardrails, or an "improved" verdict with a breached guardrail and no named waiver |
+| `[CAP]` `[COV]` | no capacity model, or one of the seven coverage decisions was never made |
+| `[EVID]` | an artifact path is missing, empty, or the run's only evidence is a screenshot |
+| `[SUBJ]` `[MEAS]` `[KEY]` | a field still says TODO, or a key is misspelled (keys starting with `_` are free-form notes) |
+| `[STAGE]` | a `stage: "baseline"` record is cited as proof of improvement |
+
+What the gate **cannot** do, stated so nobody over-trusts it: it cannot tell whether a number is true, it cannot know that `share_pct` came from a real flame graph, and it cannot enforce that the baseline preceded the change — `captured_at` is a declaration. The gate makes a record complete, comparable and self-consistent. Honesty still rests on the artifact paths existing and pointing at the tool's own output, and on a second person being able to re-run the command.
 
 ## When this applies
 
-- Someone asks to make something faster, cheaper, or more scalable, or reports a latency or throughput problem.
-- A cache, index, denormalisation, pool size, or concurrency limit is about to be added.
-- A design requires a load envelope, a capacity number, or a cost estimate.
-- A p99 regression, a timeout, or an out-of-memory event must be explained.
-- A frontend is slow for real users, or a Core Web Vitals budget is being set.
+- Something is slow, expensive, or does not scale, and the answer has to be a number.
+- A cache, index, denormalisation, pool size or concurrency limit is about to be added or changed.
+- A design needs a load envelope, a capacity figure or a cost estimate.
+- A p99 regression, a timeout or an out-of-memory event has to be explained.
 
-## When it does not
+## When it does not — hand over instead
 
-- The problem is reliability under failure rather than speed under load; use the reliability review for SLOs, alerting, and incident practice.
-- The change is unmeasured micro-optimisation inside code that no profile has flagged; require the profile first.
-- The system has no reproducible environment and no way to replay production-like load; record that as the finding, since numbers from an unrelated environment are worse than no numbers.
+| The question | The owner |
+|---|---|
+| reliability under failure, SLOs, error budgets, alerting, overload *policy* | `senior-reliability-review` |
+| the CI job that fails a build, the lint/static-analysis barrier | `senior-quality-gate` |
+| frame-time percentiles, memory ceiling and the playtest harness of a game build | `game-quality-gate` |
+| index shape, key order, schema design | `senior-database-design` |
+| migration ordering, locks, reversibility | `senior-data-migration-safety` |
+| whether the change is well written | `senior-code-craft` / `senior-code-review` |
 
-## Core rule
+This skill supplies the number and the threshold those owners assert. It owns no CI wiring and no index design. Where a phase below reaches into a neighbour's ground, it says so and stops.
 
-Measure before changing anything and keep the raw output. For every resource check utilisation, saturation, and errors — the saturated resource is the one to fix and everything else is a distraction ([Brendan Gregg — The USE Method](https://www.brendangregg.com/usemethod.html)). Separate time spent *on* a resource from time spent *waiting* for it, because that decides whether the answer is code or capacity ([TSA Method](https://www.brendangregg.com/tsamethod.html)). Profile for the dominant stack instead of the suspected one ([Flame Graphs](https://www.brendangregg.com/flamegraphs.html)).
+## Stage A — Pin the measurement, before touching anything
 
-Load tests run against a locally started instance or a designated staging target you own; never against a host outside your control.
+1. **The operation, exactly**: method, path, parameters, identity, tenant, page depth. "The orders page" is not an operation; `GET /orders?limit=50, authenticated, page 1, tenant 7` is.
+2. **The load shape — all seven fields are required**, because a missing one is the ambiguity that makes the result unreproducible: concurrency, duration, excluded warm-up, dataset rows, read/write mix, distribution with its hot keys, cache state. "Uniform" is not a distribution; the contended item never appears in a uniform load.
+3. **The command, with the output directory as a variable**: `k6 run --summary-export=$RUN/summary.json --out json=$RUN/raw.json load/orders.js`, where `$RUN` is that run's own directory. The string must be byte-identical for the after run, and `[IDENT]` compares it — so the output path has to be a variable before the first run, not after.
+4. **Metrics with a target and a direction, fixed before the first run.** The target comes from the owner's SLO, the contract or the incident ticket — never from this skill, and never chosen after seeing the baseline. If nobody can state the percentile and the number, that is stop condition 3.
+5. **At least two guardrails, one of them not the claimed metric**, because a change that improves its own metric and nothing else is the exception, not the rule. Usual set: error rate, a write-path percentile, memory RSS, cost per thousand requests.
+6. **The environment, all five fields**: host or instance class, CPU limit, memory limit, exact database version, data state (cold/warm/steady). These are the fields `[IDENT]` compares, so guessing now is caught later.
+7. **Gate**: `--stage=baseline` exits 0 on the baseline run. That is this skill's version of "measure before changing" — not a reminder, a check.
 
-State in every report: a check that was not executed is `PLANNED` or `UNAVAILABLE`, never `PASSED`.
+## Stage B — Baseline
 
-## Phase 1 — Define the measurement before touching anything
+1. Run the command, save the tool's **own output file**, not a screenshot of the summary. `[EVID]` refuses a run whose only artifact is an image.
+2. Record the generator's own peak CPU in `load_generator.utilisation_pct`. `[GEN]` refuses a run where the generator is busier than the busiest measured resource — that run measured the load client.
+3. Build the USE table in `runs.baseline.use` with at least three distinct resources including CPU. Each row is utilisation, saturation, errors. Saturation is a queue, a wait or a throttle — `none` is a value, `unknown` is not.
+4. Reproduce the real distribution and the real dataset size. A tiny dataset keeps everything in cache and hides the I/O path; a uniform load hides the hot key.
+5. Run long enough to exclude the warm-up, and keep the cache state identical between the runs. `[IDENT]` compares the `data_state` you wrote down; it cannot tell whether you actually kept it, so that promise is still yours.
+6. Record the values you will later claim, at the percentiles you declared, plus p50 and p99 for context.
 
-1. Write the measurement definition: the exact operation, the endpoint or function, the load shape (concurrency, dataset size, read/write mix, request distribution), the environment, and the target number.
-2. State the target as a percentile and a threshold: p95 under 200 ms at 300 requests per second, not "faster".
-3. Pin the environment: host or instance class, CPU and memory limits, container limits, database version, and whether the data is cold or warm (`drop_caches` vs a warmed buffer pool).
-4. Record the revision and the configuration under test — commit SHA, feature flags, pool sizes, cache state.
-5. Choose the tool and commit to it for the before-and-after runs: [k6](https://k6.io/docs/), [Locust](https://locust.io/), [Vegeta](https://github.com/tsenart/vegeta), `wrk`, `hey`.
-6. Define the pass and fail criteria in advance, including the guardrail metric that must not regress (usually error rate, saturation, or cost).
-7. EVIDENCE: the written measurement definition, the environment description, the pinned revision and config, the chosen command, the pass/fail criteria.
+## Stage C — USE the resources, then pick one
 
-## Phase 2 — Capture the baseline and reproduce the load shape
+For every resource, utilisation, saturation and errors ([The USE Method](https://www.brendangregg.com/usemethod.html)). Separate time **on** a resource from time **waiting** for it, because that decides whether the answer is code or capacity ([TSA Method](https://www.brendangregg.com/tsamethod.html)).
 
-1. Run the baseline and save the raw output and the full result file, not a screenshot: `k6 run --out json=baseline.json script.js`, `vegeta attack -rate=300 -duration=5m -targets=targets.txt | tee baseline.bin | vegeta report`.
-2. Check the load generator is not the bottleneck: watch its own CPU, memory, and network, and confirm the target's saturation exceeds the generator's.
-3. Reproduce the real distribution, including the hot keys and the skew. A uniform synthetic load misses the tail that hurts, because the popular item is what gets contended.
-4. Use a production-like dataset size. A tiny dataset keeps everything in cache and hides the I/O path entirely.
-5. State the cache state for every run — cold start, warm, or steady state — and keep it identical between before and after.
-6. Run long enough to leave the warm-up window out of the numbers, and report both the warm-up and the steady-state figures.
-7. EVIDENCE: the baseline raw output and result file, the generator's own resource usage, the load profile definition, the dataset size, the cache state, the run duration.
+On Linux: `top -H`, `mpstat -P ALL 1 10`, `iostat -x 1`, `ss -s`, `vmstat 1`. When the target is not a Linux box you have a shell on, use the equivalent and record what you actually ran:
 
-## Phase 3 — Apply USE per resource
+| Resource | Windows | Container / managed platform |
+|---|---|---|
+| CPU | `typeperf "\Processor(_Total)\% Processor Time"`, `Get-Counter` | cgroup v2 `cpu.stat` (`nr_throttled`, `throttled_usec`); v1 `cpu.stat` (`nr_periods`, `nr_throttled`); provider CPU metrics for a managed database |
+| memory | `Get-CimInstance Win32_OperatingSystem`, `typeperf "\Memory\Available MBytes"` | cgroup v2 `memory.current` / `memory.peak`; v1 `memory.usage_in_bytes`; OOM-kill counter |
+| disk | `typeperf "\PhysicalDisk(*)\Avg. Disk sec/Transfer"` | provider disk latency and IOPS metrics |
+| network | `typeperf "\Network Interface(*)\Bytes Total/sec"`, `Get-NetTCPConnection` grouped by `State` | provider bytes/retransmit metrics, load-balancer metrics |
+| pool | application pool metrics: active, idle, waiting, queue wait, timeouts | same, plus the database's own connection count |
 
-1. Build the table for CPU, memory, disk, network, and the connection pool: utilisation, saturation, errors, per resource.
-2. CPU: `top -H`, `mpstat -P ALL 1 10`, container CPU throttling (`container_cpu_cfs_throttled_periods`), and load average relative to the CPU limit.
-3. Memory: RSS against the limit, page-fault rate, swap activity, and the container's OOM-kill count.
-4. Disk: IOPS and throughput against the device limit, `iostat -x 1`, await and queue depth, and the filesystem's free inodes.
-5. Network: bandwidth, retransmits, and connection churn: `ss -s`, `netstat -s`.
-6. Connection pool: active versus idle versus waiting, queue wait time, and queue timeout count.
-7. Flag exactly one saturated resource per experiment. If several look saturated, the first one in the dependency path is the bottleneck and the rest are downstream effects.
-8. EVIDENCE: the per-resource USE table with the saturated resource flagged, each measurement with its command and window.
+1. **Flag exactly one saturated resource.** More than one is allowed only with `bottleneck.dependency_order` written out: the first resource in the dependency path is the cause and the rest are downstream. `[BOTL]` refuses a saturated resource that is not a row in `runs.after.use`.
+2. A resource you cannot measure gets `saturation: "not measurable here: <why>"` — never `none`. The report's "what was not measured" section carries it, and it is a gap in the evidence, not a pass.
+3. Platform counters move between cgroup versions, database engines and provider dashboards. Read the counter off the target before you cite it; do not cite a counter name from this page.
 
-## Phase 4 — Profile for the dominant stack
+## Stage D — Profile the dominant stack, and bound the claim
 
-1. Capture a profile under load rather than on a microbenchmark: [async-profiler](https://github.com/async-profiler/async-profiler) for the JVM, `perf record -F 99 -g -p <pid>` for native, [cProfile](https://docs.python.org/3/library/profile.html) plus a flame output for Python, `py-spy record` for a running process.
-2. Render and read the flame graph: `flamegraph.pl` over the folded stacks ([FlameGraph](https://github.com/brendangregg/FlameGraph), [Flame Graphs](https://www.brendangregg.com/flamegraphs.html)). Read the widest frames, not the deepest ones.
-3. Name the dominant stack and quantify it as a percentage of samples, then confirm it accounts for the observed latency.
-4. Check lock contention explicitly: monitor contention counts, `perf lock`, mutex profile, thread dumps under load.
-5. Check garbage collection and allocator pauses: GC pause histogram and the allocation rate, because p99 spikes are frequently pauses rather than slow statements.
-6. Build a thread-state or wait breakdown so time on-CPU is separated from time blocked on I/O, a lock, or a connection ([TSA Method](https://www.brendangregg.com/tsamethod.html)).
-7. Keep the profiler's own overhead in mind and prefer sampling profilers on production-like hosts over instrumenting profilers in the load path.
-8. EVIDENCE: the profile capture and flame graph with the dominant stack named and quantified, the lock-contention evidence, the GC pause data, the wait breakdown.
+1. Capture under load, not on a microbenchmark: `perf record -F 99 -g -p <pid>`, [async-profiler](https://github.com/async-profiler/async-profiler) for the JVM, `py-spy record` for Python, `pprof` for Go. Sample rather than instrument the load path.
+2. Render the flame graph ([FlameGraph](https://github.com/brendangregg/FlameGraph)) and read the **widest** frames, not the deepest.
+3. Record `dominant_stack` and `share_pct` with its `basis`. A flame graph counts on-CPU samples, so a latency claim needs the stack's share of **wall-clock** time from a thread-state or wait breakdown — otherwise you have profiled the CPU work and are blaming it for the waiting. Set `basis: "wall-clock"` when you have that number, `basis: "on-cpu"` plus `wall_clock_share_pct` when both exist.
+4. **The bound is Amdahl's** ([Amdahl's law](https://en.wikipedia.org/wiki/Amdahl%27s_law)): time the profile never attributed to the changed stack cannot have been removed by changing it. `[AMD]` allows a gain up to the wall-clock share plus 10 points, or up to the on-CPU share plus 25 points when no wall-clock share was declared. Those tolerances are this gate's convention, not a law of nature — argue with them, but argue in the record, by itemising the extra work in `claim.beyond_bottleneck` with its own measured share and artifact.
+5. If the claim is larger than the share and you cannot itemise the rest, the claim is wrong. Look at waiting time, at the second call site, or at the metric you actually changed — do not adjust the claim's wording to fit.
+6. Keep lock contention, GC/allocator pauses and the thread-state breakdown in the same profile artifact. p99 spikes are frequently pauses, not slow statements.
 
-## Phase 5 — Inspect the database work
+## Stage E — The database work: measure it, do not redesign it
 
-1. Get the actual plan for the hot queries with `EXPLAIN (ANALYZE, BUFFERS)`, and read the row estimates against the actual rows, the node types, and the buffer hits versus reads ([PostgreSQL — EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html), [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html)).
-2. Find the top queries by total time and by calls: `SELECT queryid, calls, mean_exec_time, total_exec_time, rows FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 20;`.
-3. Check for sequential scans on large tables and for index scans returning far more rows than needed.
-4. Check for missing indexes on filter and join columns, and for duplicate or redundant indexes that slow every write.
-5. Count the queries per request — the N+1 detector. A single fast query issued 1,000 times is the classic regression that a slow-query log never shows.
-6. Check the plan changes with data volume: a plan that is fine at 10,000 rows and switches to a nested loop at 10 million is a time bomb.
-7. Check statistics freshness and any recent schema change that invalidated a plan.
-8. EVIDENCE: the `EXPLAIN (ANALYZE, BUFFERS)` output for each hot query, the top-queries list with calls and mean time, the queries-per-request count, the index audit.
+1. `EXPLAIN (ANALYZE, BUFFERS)` on the hot query, at production-like row counts. Read estimated against actual rows, the node types, and buffer hits against reads ([PostgreSQL EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html), [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html)). A plan that is fine at 10,000 rows and switches to a nested loop at 10 million is the finding.
+2. Top queries by total time: `pg_stat_statements` ([docs](https://www.postgresql.org/docs/current/pgstatstatements.html)). **Read the column names off your own version** — they differ before and after PostgreSQL 13 — with `\d pg_stat_statements`; the record must carry the query you actually ran.
+3. **Queries per request**: count them from the instrumentation, and record it in `coverage.queries_per_request`. A single fast query issued 1,000 times is invisible to a slow-query log and is the classic regression.
+4. Index **shape** is `senior-database-design`'s ground. This stage reports that the hot query reads 2.1M rows to return 40; it does not prescribe the index. Hand that finding over with the plan attached.
 
-## Phase 6 — Check pools, caching correctness, and memory growth
+## Stage F — Pools, cache correctness, memory growth
 
-1. Do the pool arithmetic: pool size multiplied by replica count against the database's `max_connections`, including migration jobs, admin sessions, and sidecars.
-2. Determine the behaviour when the pool is exhausted: fail fast with a clear error, or hang until the request times out. Record which.
-3. Review the cache as a correctness component before a performance one: key design and collision risk, invalidation trigger, TTL rationale, and whether an authorization decision is ever served from a shared cache.
-4. Test the invalidation path explicitly: write, update, then read and confirm the new value is served.
-5. Check stampede protection: a lock, a single-flight, or a jittered TTL for hot keys that expire together.
-6. Bound the cache: maximum entries, maximum memory, and the eviction policy, tested by filling it.
-7. Watch memory under steady state with an allocation-focused tool: `tracemalloc` for Python ([tracemalloc](https://docs.python.org/3/library/tracemalloc.html)), heap dumps for the JVM, `pprof` for Go — and classify the growth as application, pool, or client library.
-8. EVIDENCE: the pool arithmetic and the exhaustion test result, the invalidation test, the stampede protection code, the cache bounds, the allocation profile over the soak.
+1. **Do the pool arithmetic with the numbers in front of you**: pool size × replica count + migration jobs + admin sessions + sidecars, against the database's `max_connections`. Put the three numbers in the report. If the product approaches or exceeds the limit, that is stop condition 6.
+2. Record the behaviour at exhaustion: a fast, clear error, or a hang until the request times out. A pool that hangs converts a capacity problem into an outage.
+3. Treat the cache as a correctness component first: key design and collision risk, invalidation trigger, TTL rationale. If an authorisation decision is ever served from a shared cache, stop and load `senior-app-security` — that is their ground, and it is a security finding before it is a performance one.
+4. Test the invalidation path: write, update, read, confirm the new value is served. Record it in `coverage.cache_invalidation`.
+5. Bound the cache — max entries, max memory, eviction policy — and check stampede protection (single-flight, lock, jittered TTL) for hot keys that expire together.
+6. Watch memory in steady state with an allocation profiler: `tracemalloc` ([docs](https://docs.python.org/3/library/tracemalloc.html)), a heap diff, `pprof`. Classify the growth as application, pool or client library, and put it in `coverage.allocation`.
 
-## Phase 7 — Characterise overload, soak behaviour, and the frontend
+## Stage G — Overload, soak, spike, field vitals
 
-1. Run at two times the expected capacity and observe the response: graceful degradation with load shedding and fast 503s, or collapse with queue growth and timeouts ([Google SRE — Handling Overload](https://sre.google/sre-book/handling-overload/)).
-2. Verify retry budgets and jitter exist at the client, because an unjittered retry storm converts a brownout into an outage.
-3. Run a soak test at expected load for hours and watch RSS, allocation rate, file descriptors, connection counts, and open handles for monotonic growth.
-4. Run a spike test — traffic multiplied sharply and then removed — and check recovery time to the steady-state latency, not just survival.
-5. For a web frontend, collect field Core Web Vitals from real users, not only lab numbers: LCP, INP, and CLS ([web.dev — Core Web Vitals](https://web.dev/articles/vitals)).
-6. Keep a lab gate in CI with [Lighthouse](https://developer.chrome.com/docs/lighthouse/overview), and treat it as a regression gate rather than a diagnostic under load.
-7. Check the page-weight and request-count budget and the number of blocking third-party scripts, since these drive the field metrics more than any single code change.
-8. EVIDENCE: the 2x run showing shed/degrade behaviour, the retry-budget configuration, the soak charts for each resource, the spike recovery time, the field vitals report, the CI Lighthouse result.
+Each of `coverage.overload`, `coverage.soak`, `coverage.spike`, `coverage.field_vitals` needs a status: `RUN` with its artifact, `UNAVAILABLE` with the command that would run it, or `NOT_APPLICABLE` with at least 40 characters of reason. `[COV]` refuses a phase with no decision at all; a recorded "not applicable, because the client is a fixed-rate scheduler with no burst source" is evidence, silence is not.
 
-## Phase 8 — Re-measure with the same command and record the trade
+1. **Overload**: run at 2× expected capacity and observe the response — graceful shedding with fast 503s, or queue growth and timeouts ([Handling Overload](https://sre.google/sre-book/handling-overload/)). Record what happened, not what should happen.
+2. Retry budgets and jitter belong to `senior-reliability-review`; here you only measure whether an unjittered retry storm turns a brownout into an outage.
+3. **Soak**: hours at expected load, sampling RSS, allocation rate, file descriptors, connection count and pool waiters for monotonic growth. State the duration and the sampling interval.
+4. **Spike**: multiply traffic sharply and remove it; record the recovery time back to steady-state latency, not just survival.
+5. **Field vitals**: for a web frontend, collect LCP, INP and CLS from real users, not only lab numbers ([web.dev vitals](https://web.dev/articles/vitals)). A lab run with [Lighthouse](https://developer.chrome.com/docs/lighthouse/overview) is a regression signal whose CI wiring belongs to `senior-quality-gate`; this skill supplies the metric and the threshold, and a game's frame budget belongs to `game-quality-gate`.
 
-1. Re-run the identical baseline command in the identical environment with the identical dataset and cache state, and record the delta in the same units.
-2. Report the after-numbers for every metric in the measurement definition, plus the guardrail metrics.
-3. Name what regressed. There is nearly always a trade: write amplification for a read index, staleness for a cache, memory for speed, cost for throughput.
-4. Record the new saturation point and whether the bottleneck merely moved: the enlarged pool that now saturates the database has changed the failure mode, not fixed it.
-5. Update the capacity model with the measured per-instance ceiling and the headroom required for failure of one instance.
-6. State the confidence: which numbers are from a production-like environment, which are lab-only, and which are unmeasured.
-7. EVIDENCE: the after-run with the same command, the before/after table, the named regression and its mitigation, the new bottleneck, the updated capacity figure.
+## Stage H — Re-measure, price the trade, state the capacity
+
+1. Re-run the **identical command** in the identical environment with the identical data state. `[IDENT]` compares command, tool, host class, limits, database version and `data_state`; any difference and the delta is an artifact of the setup, not of the change.
+2. Record every declared metric's after value, guardrails included. `[MATH]` recomputes `claim.delta_pct` from your two numbers and refuses a claim that does not match them.
+3. Set the verdict from the numbers: `improved`, `no_change` or `regressed` at the declared noise floor. If the after value still misses the target, `claim.target_gap` must say by how much and what closes it — an improvement that is still over SLO is a real result, and it is not a pass.
+4. **Name the trade.** Write amplification for a read index, staleness for a cache, RSS for speed, cost for throughput. `regressions[]` may be empty only when at least two measured guardrails pass; otherwise "no regressions" is a sentence with nothing behind it. Whoever accepted the trade goes in `accepted_by` — a role, not "the agent".
+5. **State the capacity model** in `capacity`: the measured per-instance ceiling, the headroom with one instance down, and the resource that saturates next. A quieter system is not a capacity plan.
+6. `--stage=claim` exits 0. Render `templates/PERF-REPORT.md` from the record and check that the report contains no measured number the record does not.
+
+## Stop conditions
+
+Stop and report — do not guess, do not improvise an environment, do not fill the field with a plausible number:
+
+1. **The load generator saturates first** (`[GEN]`). Fix the harness or run less load; do not tune the target from a run that measured the client.
+2. **The environment cannot be described in the five fields, or cannot be reproduced.** No production-like dataset, no staging target, no shell on the managed host. The record stays at `--stage=baseline` and the finding *is* the environment. Numbers from an unrelated environment are worse than no numbers.
+3. **No target exists.** Nobody can state the percentile and the number. "Faster" is not a target; get it from the owner, the SLO or the incident ticket, in writing, before the first run.
+4. **The profile share and the claim disagree and you cannot itemise the rest.** The claim is wrong, not the gate. Re-profile with a wall-clock basis, or withdraw the claim.
+5. **A guardrail is breached by the change.** Report the breach and name the owner who accepts it. A waiver written by the person who made the change is not a waiver, and `[GUARD]` refuses the win without one.
+6. **The pool arithmetic exceeds the database's `max_connections`.** That is a capacity decision for the owner, not a tuning change.
+7. **The plan was only observed at development row counts.** Say so; a plan at 10,000 rows is not evidence about 10 million.
+8. **The record cannot pass `--stage=claim` and a field cannot be filled honestly.** The missing field is the finding. `TODO` in the record is a truthful state; an invented number in it is not.
+9. **The change is already deployed and no pre-change number exists.** Measure the revert, or label the claim unverifiable. Reconstructing a baseline from memory is fabrication.
 
 ## Definition of done
 
-- A baseline with raw output exists for the identical command and environment used for the after-measurement.
-- Exactly one saturated resource was identified, or the reason several appear saturated is explained by the dependency path.
-- A profile names and quantifies the dominant stack, and the answer is not a guess about which function is slow.
-- The database query count per request and the hot-query plans are recorded, not inferred.
-- Overload behaviour at two times capacity is characterised with an observed response, not predicted.
-- For a frontend asset, Phase 7 is gated too: field LCP/INP/CLS plus the Lighthouse CI delta are recorded, or the browser step is explicitly labelled `UNAVAILABLE` with the command that was missing.
-- Every unexecuted check is labelled `PLANNED` or `UNAVAILABLE` with its exact command.
+All of these are mechanical, and each names the check that proves it:
 
-## Evidence to record
-
-| Phase | Artifact |
-|---|---|
-| 1 | Measurement definition; environment description; pinned revision and config; pass/fail criteria |
-| 2 | Baseline raw output and result file; generator resource usage; load profile; dataset size; cache state |
-| 3 | Per-resource USE table with the saturated resource flagged and the command per measurement |
-| 4 | Profile capture and flame graph with the dominant stack quantified; lock and GC data; wait breakdown |
-| 5 | `EXPLAIN (ANALYZE, BUFFERS)` per hot query; top-queries list; queries-per-request count; index audit |
-| 6 | Pool arithmetic and exhaustion test; invalidation test; stampede protection; cache bounds; allocation growth |
-| 7 | 2x overload run; retry budget config; soak charts; spike recovery time; field vitals; CI Lighthouse result |
-| 8 | After-run with the same command; before/after table; named regression and mitigation; new capacity figure |
-
-## Failure modes a naive reviewer misses
-
-1. **Optimising by intuition.** Micro-optimising a function that is two percent of the time while the real cost is a network round trip or a missing index.
-2. **Benchmarking warm.** A warm cache and a small dataset hide the I/O path that appears in production; the cache state must be stated for every run.
-3. **Averages hiding the tail.** p50 looks excellent while p99 already breaches the SLO, and the incident report quotes the mean.
-4. **The generator saturates before the server.** The test measures the load client's CPU, and the "improvement" is a change in the test harness.
-5. **Fixing the query but not the N+1** that issues it a thousand times per request; the query is now fast and the request is still slow.
-6. **A cache added to hide a leak or a correctness bug**, making both harder to find and adding an invalidation defect on top.
-7. **Enlarging the connection pool until the database falls over.** The bottleneck moves from the pool to the database and the outage pattern gets worse.
-8. **Measuring in development with debug logging, a profiler attached, and a single-tenant database**, then shipping those numbers as evidence.
-9. **Retries without jitter or a budget**, amplifying the original overload and turning degradation into a full outage.
-10. **Ignoring GC and allocator pauses**, so the p99 spikes are misdiagnosed as a slow downstream dependency.
-11. **No re-measurement.** The change ships, nobody repeats the baseline, and the cost is discovered a quarter later on the bill or in a page.
-12. **A uniform synthetic load with no hot keys.** The contended item, the lock, and the single hot partition never appear, so the audit passes and production does not.
-13. **Comparing numbers from different environments or dataset sizes.** The delta is an artifact of the setup, not of the change.
+- `--stage=baseline` exited 0 **before** the first commit of the change, and `captured_at` is that timestamp.
+- `--stage=claim` exits 0 on the final record, and the raw artifact paths in it exist and are the tools' own output.
+- Exactly one saturated resource, or `dependency_order` explains the path; the profile names the dominant stack and quantifies it against a stated basis.
+- The claim's gain is inside the measured share, or itemised in `beyond_bottleneck` with its own evidence.
+- Guardrails were measured before and after; every breach has a named owner in `guardrail_waiver`.
+- `regressions[]` names the trade, or two measured guardrails prove there is none.
+- `capacity` states the ceiling, the headroom and the next bottleneck.
+- All seven coverage keys carry a status; every `UNAVAILABLE` carries the command that would run it.
+- The report was rendered from the record, and contains no measured number the record does not.
+- Any check that was not executed is `UNAVAILABLE` or `NOT_APPLICABLE` with its reason — never `PASSED`.
 
 ## Sources
 
-- [Brendan Gregg — The USE Method](https://www.brendangregg.com/usemethod.html) — utilisation, saturation, errors per resource.
-- [Brendan Gregg — The TSA Method](https://www.brendangregg.com/tsamethod.html) — thread state and the on-resource versus waiting distinction.
-- [Brendan Gregg — Flame Graphs](https://www.brendangregg.com/flamegraphs.html) and the [FlameGraph tooling](https://github.com/brendangregg/FlameGraph) — reading the dominant stack.
-- [Google SRE Book — Handling Overload](https://sre.google/sre-book/handling-overload/) — load shedding, criticality, and retry-storm behaviour.
-- [Google SRE Book — Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/) — golden signals and percentile pitfalls.
-- [PostgreSQL — EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html) and [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html) — the plan inspection commands.
-- [web.dev — Core Web Vitals](https://web.dev/articles/vitals) and [Lighthouse overview](https://developer.chrome.com/docs/lighthouse/overview) — field metrics and the lab regression gate.
-- [Python — cProfile](https://docs.python.org/3/library/profile.html) and [tracemalloc](https://docs.python.org/3/library/tracemalloc.html) — deterministic profiling and allocation tracking.
-- [async-profiler](https://github.com/async-profiler/async-profiler) — low-overhead JVM profiling for the dominant stack.
-- [k6 documentation](https://k6.io/docs/), [Locust](https://locust.io/), [Vegeta](https://github.com/tsenart/vegeta) — the load tools used for the baseline, soak, and spike runs.
-- [MDN — Web performance](https://developer.mozilla.org/en-US/docs/Web/Performance) — the frontend measurement vocabulary alongside the vitals above.
+- [Brendan Gregg — The USE Method](https://www.brendangregg.com/usemethod.html) and [The TSA Method](https://www.brendangregg.com/tsamethod.html) — utilisation, saturation, errors per resource; time on a resource against time waiting for it.
+- [Brendan Gregg — Flame Graphs](https://www.brendangregg.com/flamegraphs.html) and [FlameGraph](https://github.com/brendangregg/FlameGraph) — reading the widest frames; on-CPU sampling.
+- [Amdahl's law](https://en.wikipedia.org/wiki/Amdahl%27s_law) — the bound between the measured share of time and the gain a change can produce.
+- [Google SRE — Handling Overload](https://sre.google/sre-book/handling-overload/) and [Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/) — shedding, retry storms, percentile pitfalls.
+- [PostgreSQL — EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html), [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), [pg_stat_statements](https://www.postgresql.org/docs/current/pgstatstatements.html) — plan inspection, buffer accounting, top queries.
+- [Python — cProfile](https://docs.python.org/3/library/profile.html) and [tracemalloc](https://docs.python.org/3/library/tracemalloc.html); [async-profiler](https://github.com/async-profiler/async-profiler).
+- [web.dev — Core Web Vitals](https://web.dev/articles/vitals) and [Lighthouse](https://developer.chrome.com/docs/lighthouse/overview) — field metrics, and the lab run as a regression signal.
+- [k6](https://k6.io/docs/), [Locust](https://locust.io/), [Vegeta](https://github.com/tsenart/vegeta) — the load tools named in the examples.

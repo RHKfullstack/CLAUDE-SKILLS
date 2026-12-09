@@ -1,165 +1,352 @@
 ---
 name: senior-reliability-review
-description: Review reliability the way an on-call engineer experiences it - SLOs and error budgets, observability, alert quality and fatigue, failure and retry semantics, capacity, dependency behaviour and incident readiness.
+description: Use for SLO, alerting and on-call readiness work, when a service is flaky or pages too often, or before and after an incident review. The record must pass the checker at exit 0 - SLI per SLO, a computed error budget, a runbook per alert and an owner per action.
 ---
 
 # Senior Reliability Review
 
-Review and repair a service's reliability practice: SLIs derived from user experience, SLOs with an error-budget policy that changes release behaviour, symptom-based alerting with a bounded page load, correlated telemetry, executable runbooks, and incident follow-through that closes.
+A reliability review is a **record with arithmetic**, not an essay. The deliverable is
+`RELIABILITY-RECORD.json`, and its gate refuses the six ways a reliability practice lies to
+itself: an SLO with no SLI, an alert with no runbook, an error budget that does not add up,
+a page nobody can act on, a retry that outlives its deadline, and an incident review with no
+action and no owner.
 
-> **Stack:** for a Laravel/PHP + MySQL/Redis or React/Vite target, also load `stack-php-mysql` - it supplies the executable command for each phase below. Do not label a check `UNAVAILABLE` before checking that file.
+> **Stack:** the examples below are the monitoring stack's own query language (Prometheus
+> syntax unless the target says otherwise). For Laravel/PHP + MySQL/Redis commands load
+> `stack-php-mysql`; for another stack load `stack-index`. The gate itself is Node and needs
+> no target runtime.
+
+## The one deliverable
+
+Write `RELIABILITY-RECORD.json` at the run's sink and pass the gate:
+
+```powershell
+node <skill>/scripts/check-reliability-record.mjs `
+  .work/<run>/out/RELIABILITY-RECORD.json --repo . --signoff
+```
+
+`<skill>` is this skill's reported base directory. Exit **0** is the only acceptable result
+for sign-off. Exit **1** prints every finding as `CODE  path  message`. Exit **2** is a usage
+or JSON error: the record was not judged.
+
+Start from `templates/reliability-record.json` and fill it against
+`templates/RELIABILITY-GUIDE.md`, which states the legal value per field and the code that
+refuses it. The scaffold is itself refused: its `<...>` values fail `E-PLACEHOLDER`, so an
+unfilled copy cannot reach a report.
+
+**A written review without this file is not a review of this domain.** No paragraph, however
+accurate, survives `--signoff`.
 
 ## When this applies
 
-- Metrics, alerts, dashboards, SLOs, or runbooks are added, changed, or removed.
-- A service is unreliable and the cause is unclear, or the same incident is recurring.
-- A design must account for on-call cost, failure behaviour, or observability before it ships.
-- A postmortem, incident timeline, or action-item register is being written or reviewed.
-- An alert fired and nobody acted, or nobody could tell why it fired.
+- An SLI, SLO, error budget, alert rule, dashboard, runbook or on-call rotation is added,
+  changed or reviewed.
+- A service is flaky, pages too often, or the same incident recurs.
+- A retry, timeout, circuit breaker, bulkhead or degraded mode is being designed.
+- An incident review, timeline or action-item register is written, reviewed or closed.
+- Someone says "the SLO is 99.9%" or "we have alerts" without a measurement, an owner, or a
+  consequence.
 
-## When it does not
+## When it does not -- and who owns it
 
-- The service has no users yet and no production traffic; define the SLIs to instrument rather than review a dashboard that does not exist.
-- The question is purely about latency or throughput numbers under load; use the performance audit.
-- The subject is a batch job with no request boundary; adapt the SLIs to job freshness and correctness and say so explicitly.
+| Not this skill | Owner |
+|---|---|
+| Queue mechanics: workers, `retry_after`, Horizon, `failed_jobs`, cron overlap | `senior-background-jobs` |
+| The deploy go/no-go decision, rollback plan, launch checklist | `senior-release-gate` |
+| Profiling latency or throughput under load, capacity planning by measurement | `senior-performance-audit` |
+| Whether the test suite proves the change | `senior-test-adequacy` |
+| Schema, keys, indexes | `senior-database-design` |
+| Auth, PII, tenant boundaries; the security incident lifecycle | `senior-app-security` / `senior-system-hardening` |
+| Trust boundaries and STRIDE | `senior-threat-model` |
+| The overall done/ship evidence block | `project-quality-chain` |
+| A general audit of an existing branch or repository | `senior-work-audit` |
 
-## Core rule
+The delta this file keeps, stated so the boundary is not re-argued: **the reliability record**.
+Queue depth, consumer lag and job failure rate are inputs to an SLI, but this file does not
+choose `retry_after` or worker counts. A deploy's go/no-go belongs to `senior-release-gate`;
+this file records the SLO state and the burn-rate delta that decision consumes. One event is
+not run through two incompatible processes: the security incident path owns containment, this
+record owns the user-facing SLO consequence.
 
-An SLI measures the user's experience of the service, an SLO puts a target and a window on it, and the error budget is what makes the target operative — an SLO with no consequence is a dashboard decoration ([Google SRE — Service Level Objectives](https://sre.google/sre-book/service-level-objectives/)). Alert on symptoms at the user boundary, not on causes; cause-based pages train people to ignore the pager ([Google SRE Workbook — Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)).
+## The six refusals
 
-State in every report: a check that was not executed is `PLANNED` or `UNAVAILABLE`, never `PASSED`.
+Every row is decidable from the record alone. That is why the record exists.
 
-## Phase 1 — Derive SLIs from the user's experience
+| Refused | Code | Rule |
+|---|---|---|
+| An SLO with no SLI | `E-SLO-NO-SLI` | `sli_id` must resolve to `slis[]`. A target with no measurement is a wish. |
+| An alert with no runbook | `E-ALERT-RUNBOOK` | Every alert names a runbook file or a walked-through URL. An alert without a runbook is an interruption, not an alert. |
+| An error budget that does not add up | `E-BUDGET-ARITH` | The checker recomputes `(1 - target) x window` in the SLO's own unit. `40.32` minutes is not `40`. |
+| An incident review with no action and no owner | `E-INCIDENT-ACTION`, `E-ACTION-OWNER` | At least one action item, each with a named person, a due date, a tracker and, when closed, verification. |
+| A retry that outlives the caller | `E-DEADLINE`, `E-RETRY-NONIDEMPOTENT`, `E-CONTAINMENT` | Worst-case attempts x timeout + backoff must fit the deadline; a retried call is idempotent and contained. |
+| A cause-based page with no user evidence | `E-CAUSE-PAGE` | CPU, memory and disk go to a ticket unless the record shows they precede a user-visible failure. |
 
-1. Name the user-visible operations, not the endpoints: checkout, search, publish, sync. Each gets at least one SLI.
-2. Choose the SLI type per operation: availability (good requests over valid requests), latency (proportion below a threshold), correctness (the request produced the right result), freshness (data age), durability (records preserved).
-3. For each SLI write the exact measurement source and the window: the metric name, the label filters, the aggregation, and whether it is measured server-side, client-side, or from synthetic probes.
-4. Measure availability at the closest point to the user that is instrumented, and record where that is. A load-balancer-only measurement misses client failures, DNS, and the CDN.
-5. Record how an outage in the measurement pipeline itself appears — a silent gap in a metric series reads as zero errors.
-6. Confirm batch and asynchronous work has an SLI (job success, queue age, end-to-end freshness) rather than counting only synchronous requests.
-7. EVIDENCE: the SLI table with operation, type, source query, window, and measurement point per row.
+## Status and verdict vocabulary
 
-## Phase 2 — Define the SLO and make the error budget operative
+Every check that was not executed is `PLANNED` (not run yet) or `UNAVAILABLE` (cannot run
+here), never `PASSED`. The record's `sources[]` carries that status; `--signoff` refuses any
+source that is not `PASSED`.
 
-1. For each SLI, write the target and the rolling window: 99.9% over 28 days, stated in the same units as the SLI.
-2. Verify the target is achievable given the measured baseline. An SLO set above current performance is a permanent, meaningless burn.
-3. Write the error-budget policy as a decision rule with a named owner: what happens at 50% consumed, at 75%, and at 100% — freeze features, redirect to reliability work, or escalate.
-4. Check the policy has been invoked at least once, or record that it has never been exercised and is therefore unproven.
-5. Compute the budget in absolute terms for the window so the number is concrete: allowed bad minutes or bad requests per period.
-6. Confirm the SLO dashboard shows budget remaining and burn rate, not just a percentage that hides the window.
-7. EVIDENCE: the SLO document, the written error-budget policy with thresholds and owner, the computed budget, evidence of a policy invocation or its absence.
+The verdict is about the service, not about the record's completeness. The checker refuses a
+verdict its own content does not support:
 
-## Phase 3 — Audit alerting for symptom, actionability, and load
+| Verdict | Means |
+|---|---|
+| `PASS` | Every source executed, no carried risk, trace and log correlated, page load and cardinality measured, one drill paged, no overdue action, no exhausted budget. |
+| `CONDITIONAL` | The record is complete and at least one risk or unexecuted check is named with an owner. This is the honest verdict for a real review. |
+| `FAIL` | At least one blocking risk: the service does not meet the bar and the record says which item blocks it. |
 
-1. Enumerate every rule: `kubectl get prometheusrule -A -o yaml`, or the alerting config in the monitoring stack as deployed.
-2. Classify each alert as symptom-based or cause-based. CPU, memory, and disk belong on a dashboard until they demonstrably precede a user-visible failure.
-3. Verify multi-window, multi-burn-rate alerting for each SLO so a fast burn pages and a slow burn opens a ticket, instead of one threshold with one window.
-4. Check each alert has a severity, an owner, and a runbook link. An alert without a runbook is an interruption, not an alert.
-5. Count pages per week per rotation and compare against the on-call load guidance; more than a handful of actionable pages per shift is a defect in the alerting, not in the people ([Google SRE — Being On-Call](https://sre.google/sre-book/being-on-call/)).
-6. Find alerts that can never fire: reference a metric that was renamed, a label value that no longer exists, or a threshold outside the possible range. `promtool check rules <file>` for syntax, then confirm each referenced series returns data.
-7. Check for alerts that fire constantly and are acknowledged without action; record them as noise with the count.
-8. EVIDENCE: the alert inventory with symptom, severity, owner, and runbook per row; the pages-per-week count; the list of un-fireable alerts with the missing series.
+## Phase 1 -- SLIs from the user's experience
 
-## Phase 4 — Verify instrumentation and correlation end to end
+Name the user-visible operation, not the endpoint: checkout, search, publish, order
+fulfilment. Each operation gets at least one SLI, and each SLI gets at least one SLO
+(`E-SLI-WITHOUT-SLO`).
 
-1. Confirm every request produces a span, including asynchronous hops: producer and consumer spans across the queue, not just the HTTP boundary ([OpenTelemetry — Traces](https://opentelemetry.io/docs/concepts/signals/traces/)).
-2. Capture a real trace from a real request and follow it to the terminal span: `curl -s -D- -H 'traceparent: 00-<trace-id>-<span-id>-01' <endpoint>` and retrieve it from the backend.
-3. Check the sampling policy does not discard errors. Head sampling at a low rate is exactly wrong for debugging; use error-biased or tail sampling ([OpenTelemetry — Sampling](https://opentelemetry.io/docs/concepts/sampling/)).
-4. Verify a single identifier links log, trace, and metric: the trace id appears as a structured log field, and the log has a field for the new code path rather than a free-text message.
-5. Check logs are structured and parseable, and that the fields use the semantic conventions where they exist ([OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/otel/)).
-6. Confirm spans carry status and error information, so a failed span is distinguishable from a slow one.
-7. Check that the signals model is understood by the team: metrics for aggregates, logs for discrete events, traces for request paths ([OpenTelemetry — Observability Primer](https://opentelemetry.io/docs/concepts/observability-primer/)).
-8. EVIDENCE: a captured trace id spanning the async hop; the sampling configuration; a log line containing the correlation field; the span status fields.
+For each `slis[]` row:
 
-## Phase 5 — Dashboards, cardinality, retention, and cost
+1. `type` is one of `availability`, `latency`, `correctness`, `freshness`, `durability`,
+   `throughput`. Availability is good requests over valid requests; latency is the
+   proportion below a threshold; freshness is data age; correctness is the right result.
+2. `source` is the exact metric name and query, or the exact log query. "Application logs"
+   is not a source.
+3. `measurement_point` records where it is measured: `client`, `edge`, `app`, `synthetic`,
+   `pipeline`. Measure availability at the closest point to the user that is instrumented;
+   a load-balancer-only measurement misses client failures, DNS and the CDN.
+4. `gap_detection` states how an outage of the measurement pipeline itself becomes a page.
+   A silent gap in a series reads as zero errors.
+5. `async: true` for a batch or consumer path. When `coverage.async_work` is true, at least
+   one SLI must be asynchronous (`E-ASYNC-COVERAGE`).
+6. A `freshness` SLI also names `lag_from` (source timestamp or commit time) and
+   `threshold` (for example `60s`). "Fresh" without a clock origin is not measurable.
 
-1. Verify one dashboard answers "is it broken?" within a minute, showing the four golden signals — latency, traffic, errors, saturation — plus saturation of the first bottleneck ([Google SRE — Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/)).
-2. Check the reported latency percentile matches the pain: a mean hides the tail, and a long rolling p99 smooths a ten-minute outage across six hours.
-3. Measure metric cardinality and identify the top series counts: `curl -s <prometheus>/api/v1/status/tsdb` and read the series counts per metric.
-4. Confirm no unbounded label: user id, request id, session id, full URL, error message text, and per-tenant labels are all cardinality explosions waiting for a bad day.
-5. Check retention and downsampling are configured deliberately, and that the retention window covers the SLO window plus one investigation.
-6. Check the monitoring stack's own availability is monitored, so a silent collector failure is visible.
-7. Check business-level signals exist, not only infrastructure: a green `/health` while checkout fails is the classic blind spot.
-8. EVIDENCE: the dashboard query and URL, the four signals present, the top series counts, the label audit, the retention configuration, the business-signal list.
+**EVIDENCE:** `slis[]` in the record, checked by
+`node <skill>/scripts/check-reliability-record.mjs <record.json> --repo . --signoff` (exit 0).
 
-## Phase 6 — Runbooks, on-call, and the incident process
+## Phase 2 -- The SLO and the error budget
 
-1. Confirm every alert links a runbook that names literal commands or queries and the escalation path. "Investigate the issue" is not a runbook.
-2. Read each runbook for the 3 a.m. responder: no implicit context, no missing preconditions, no reference to a person's memory.
-3. Confirm a severity table exists with definitions tied to user impact, not to internal sentiment.
-4. Confirm an incident-commander role is named in the process, with a communication cadence and a single status channel.
-5. Verify the timeline is captured during the incident, not reconstructed from memory afterwards; the timestamps should be machine-sourced where possible.
-6. Check the escalation path reaches someone with authority to make a trade-off, and that the contact data is current.
-7. Reconcile the reliability process with the security incident lifecycle so one event is not run through two incompatible processes ([NIST SP 800-61r3](https://csrc.nist.gov/pubs/sp/800/61/r3/final)).
-8. EVIDENCE: the runbook per alert with literal commands, the severity table, the incident-commander assignment, a captured timeline, the security-process mapping.
+1. `target` is a fraction strictly between 0 and 1, with `window_days` in the same units as
+   the SLI. `99.9` is refused; `0.999` is correct.
+2. `baseline` records the measured availability that justifies the target. A target above
+   the baseline is `E-TARGET-ABOVE-BASELINE`: it is a permanent, meaningless burn.
+3. Compute the budget in the SLO's own basis:
+   - time: `allowed_bad_minutes = (1 - target) * window_days * 1440`.
+     A 99.9% target over 28 days allows `0.001 * 40320 = 40.32` minutes.
+   - events: `allowed_bad_events = (1 - target) * valid_events`.
+     A 99% target over 1,000,000 valid events allows 10,000.
+   `observed_bad_*` is what the window actually burned. Over the budget requires a carried
+   risk `budget-exhausted:<slo id>` and forbids `PASS`.
+4. `policy.owner` is a named person or role. `thresholds` are strictly ascending and must
+   reach 100%. At 100% the decision changes behaviour: a freeze, a redirect to reliability
+   work, an escalation. "Monitor" is refused.
+5. `policy.last_invoked` is the date the policy was actually used, or `null` with
+   `proven: false`. An unproven policy is a risk (`error-budget-policy-unproven:<slo id>`),
+   not a footnote. A policy that has never fired is the most common form of SLO theatre.
 
-## Phase 7 — Review postmortems for action, not narrative
+**EVIDENCE:** `slos[]` with `baseline`, `allowed_bad_*`, `observed_bad_*` and `policy`, checked
+by `node <skill>/scripts/check-reliability-record.mjs <record.json> --repo . --signoff` (exit 0).
 
-1. Check each postmortem separates the trigger from the contributing causes, and identifies systemic factors rather than stopping at "human error" ([Google SRE — Postmortem Culture](https://sre.google/sre-book/postmortem-culture/)).
-2. Check the language is blameless, because blame suppresses future reporting and the next incident is discovered later and costs more ([Google SRE Workbook — Postmortem Culture](https://sre.google/workbook/postmortem-culture/)).
-3. Verify every action item has a named owner, a due date, and a tracking issue — not an anonymous bullet in a document.
-4. Measure the closure rate and the age of open items: recurring incidents with the same action item are the signature of a ceremonial process.
-5. Compare against the public corpus of real postmortems for the expected depth of timeline and analysis ([PagerDuty Postmortems](https://postmortems.pagerduty.com/)).
-6. Check the postmortem is reviewed in a forum where the people who own the fixes are present, and that the review is recorded.
-7. Confirm the fix is verified rather than declared: the failure was re-injected, or the guard's test exists and was shown to fail on the old behaviour.
-8. EVIDENCE: the postmortem document, trigger-vs-cause structure, the action-item register with owners and dates, the closure rate, the verification of at least one fix.
+## Phase 3 -- Alerting: symptom, actionability, load
 
-## Phase 8 — Drill the alerts and package the review
+1. Enumerate the deployed rules. On a Prometheus Operator cluster, `kubectl get
+   prometheusrule -A -o yaml`; on a plain Prometheus, read the actual rule files. If the
+   deployed configuration cannot be read, the sources are `UNAVAILABLE` and the verdict
+   cannot be `PASS`.
+2. Classify each alert `kind`: `symptom` (the user is affected) or `cause` (a resource is
+   hot). A cause alert may be a ticket; a cause alert that pages needs
+   `cause_precedes_failure` with the observed evidence, or it is `E-CAUSE-PAGE`.
+3. Every page alert, and every ticket tied to an SLO, carries `detection`. The default is
+   multi-window, multi-burn-rate: `method: "burn-rate"`, a `burn_rate`, and at least two
+   distinct windows (`5m` and `1h` for a fast burn; `6h` and `3d` for a slow one). A
+   single-window threshold page needs a measured baseline and the user-visible symptom it
+   stands for.
+4. `severity` is `page`, `ticket` or `info`; every alert has a named owner and a runbook.
+5. The runbook is a file with `## Steps`, `## Escalation`, and at least two literal commands
+   in fenced blocks; start from `templates/runbook.md`. "Investigate the issue" and `ask the
+   team` are refused. Record who walked it through and when; a runbook nobody has walked is
+   `runbook-unwalked:<alert id>`.
+6. `verified.series` distinguishes three facts: `present` (the referenced series returned
+   data), `missing` (the alert can never fire), `unchecked` (nobody queried it). `promtool
+   check rules` validates syntax only; it does not prove a series exists. `missing` requires
+   `unfireable-alert:<alert id>`; `unchecked` requires `alert-unverified:<alert id>`.
+7. Measure page load: `pages_per_week`, the source, and the rotation's own
+   `ceiling_per_week`. There is no universal number; the owner sets it. More pages than the
+   ceiling requires `page-load-over-ceiling`. Unmeasured load requires
+   `page-load-unmeasured`.
+8. Every SLO needs at least one alert that references it (`E-SLO-UNALERTED`). An SLO with no
+   notification is a dashboard decoration.
 
-1. Verify alerts actually fire: inject the failure in staging or run a game day, and record the alert that fired and the time to page ([PagerDuty Incident Response](https://response.pagerduty.com/)).
-2. Verify the runbook is followed by someone who did not write it, and record where it broke down.
-3. Verify the on-call handover carries the open risks, not just the open tickets.
-4. Re-check the SLO after each significant change and record whether the burn rate moved.
-5. Record the carried risks: un-fireable alerts, unowned dashboards, unverified runbooks, open action items past due.
-6. Label every check that was not executed `PLANNED` or `UNAVAILABLE` with the exact command or drill to run later.
-7. EVIDENCE: the drill record with the alert that fired, the runbook walkthrough notes, the burn-rate delta, the carried-risk register, the command log.
+**EVIDENCE:** `alerting` in the record, the runbook files it cites, and
+**EVIDENCE:** re-run the single gate command above; it must still exit 0 after "Phase 3 -- Alerting: symptom, actionability, load".
+The page-load number carries the analytics export as its source.
+
+## Phase 4 -- Traces, sampling and log correlation
+
+1. Capture a real trace: a 32-hex W3C trace id, at least one asynchronous span (producer and
+   consumer across the queue, not just the HTTP boundary), and the date it was captured.
+2. Sending a `traceparent` header proves a request was made, not that a trace was stored.
+   Retrieve the trace from the backend (`GET /api/traces/<trace-id>` on Jaeger, or the
+   equivalent) and record that lookup as the source. If the backend is unreachable, the trace
+   is `PLANNED`, not `PASSED`.
+3. `sampling.mode` is `head`, `parent-based`, `tail`, `error-biased` or `always-on`. If the
+   policy discards error traces (`error_samples_retained: false`), record
+   `sampling-discards-errors`. Head sampling at a low rate is wrong for the incident you are
+   in.
+4. `log_correlation.field` names the structured field carrying the trace id, and `sample`
+   is one real log line containing it. The checker refuses a sample that does not contain
+   the captured id (`E-LOG-CORRELATION`).
+
+**EVIDENCE:** `telemetry` in the record, the trace lookup command and the log sample, checked
+**EVIDENCE:** re-run the single gate command above; it must still exit 0 after "Phase 4 -- Traces, sampling and log correlation".
+
+## Phase 5 -- Dashboards and cardinality
+
+1. One dashboard answers "is it broken?" within a minute: `latency`, `traffic`, `errors`,
+   `saturation`, plus the saturation of the first bottleneck. `signals` must contain all
+   four (`E-DASHBOARD-SIGNAL`).
+2. A `business_signal` is present: completed checkouts, paid orders, published jobs. A green
+   `/health` while checkout fails is the classic blind spot.
+3. Measure cardinality: on Prometheus, `curl -s <prometheus>/api/v1/status/tsdb` and read
+   `seriesCountByMetricName`. `top_series` records the biggest counts; `unbounded_labels`
+   names user ids, request ids, session ids, full URLs, error text or per-tenant labels. Each
+   unbounded label needs `unbounded-label:<label>`; unmeasured cardinality needs
+   `cardinality-unmeasured`.
+4. `retention.window_days` covers the longest SLO window; cite the monitoring
+   configuration as its source. A shorter window is `E-RETENTION`, because the data is gone
+   before the budget can be reviewed.
+
+**EVIDENCE:** `dashboards` and `cardinality` in the record, the dashboard URL and the TSDB
+response, checked by `node <skill>/scripts/check-reliability-record.mjs <record.json> --repo . --signoff` (exit 0).
+
+## Phase 6 -- Dependencies: timeout, retry, breaker, degraded mode
+
+One `dependencies[]` row per outbound dependency, because this is where reliability is won or
+lost. The checker computes the worst case:
+
+```
+worst_case_ms = max_attempts * timeout_ms + sum(backoff_ms[0 .. max_attempts-2])
+```
+
+1. `timeout_ms` is the call timeout and `deadline_ms` is the caller's total budget. The
+   worst case must fit the deadline (`E-DEADLINE`). Example: 2 attempts at 800ms with a
+   200ms backoff is 1800ms, which fits a 2500ms deadline; a third attempt with 200ms and
+   400ms backoffs is 3000ms and is refused.
+2. Retries are legal only on an idempotent call (`E-RETRY-NONIDEMPOTENT`). A retry multiplies
+   load; name its containment (`breaker`, `bulkhead`, `queue`, `rate-limit`), or do not
+   retry (`E-CONTAINMENT`).
+3. A user-facing dependency names its `degraded_mode`: what the user sees while it is
+   failing (cached names, pending payment, hidden recommendations) and when that path was
+   verified. "Returns 500" is not a degraded mode. An unverified mode requires
+   `degraded-mode-unverified:<name>`.
+4. Queue mechanics behind a dependency -- worker count, `retry_after`, Horizon, cron
+   overlap -- are `senior-background-jobs`' work. This row records the promise at the
+   service boundary; the sibling records how the queue implements it.
+
+**EVIDENCE:** `dependencies[]` in the record, each row's call site and runbook or config,
+checked by `node <skill>/scripts/check-reliability-record.mjs <record.json> --repo . --signoff` (exit 0).
+
+## Phase 7 -- Incident review: action, not narrative
+
+1. `trigger` is the proximate trigger; `contributing_causes` are systemic and must not all
+   blame a person (`E-BLAME`). "Human error" is where the analysis starts, not where it
+   stops.
+2. Every incident has at least one `action_item` with a named owner, a due date and a
+   tracker (`E-INCIDENT-ACTION`, `E-ACTION-OWNER`). "The team will look into it" is refused.
+3. A closed action carries `closed_at` and a `verification`: the test that fails on the old
+   behaviour, or the failure re-injected and the guard observed. "Reviewed" is not
+   verification.
+4. `incident_metrics` is computed from the incident rows: closed, open, and open with
+   `due_on` before `reviewed_at`. The checker recomputes them and refuses a mismatch
+   (`E-METRICS`). The closure rate and the age of open items are the process's real state.
+5. `postmortem_ref` points to the reviewed document (`templates/incident-review.md`). A
+   review that lives only in chat is not reviewable.
+
+**EVIDENCE:** `incidents[]`, `incident_metrics`, the postmortem file and
+**EVIDENCE:** re-run the single gate command above; it must still exit 0 after "Phase 7 -- Incident review: action, not narrative".
+
+## Phase 8 -- Drill the alert, then package the verdict
+
+1. A page alert is untested until it has paged: inject the failure in staging or run a game
+   day, and record `drills[]` with the alert, the outcome, the time to page and the source.
+   Without one paged drill the record needs `drill-missing` and cannot be `PASS`.
+2. Walk the runbook with someone who did not write it; record `walked_through_by` and
+   `walked_through_at` on the alert's runbook.
+3. Re-read the record as a whole and set `verdict`. If the content and the verdict disagree,
+   the checker refuses it (`E-VERDICT-*`); fix the record, not the checker.
+4. Run the gate with `--signoff`. A `PLANNED` or `UNAVAILABLE` source is refused there; that
+   refusal is the answer, not a formatting step to work around.
+5. Report the verdict and the carried risks verbatim. Do not translate a `CONDITIONAL` into
+   "done".
+
+**EVIDENCE:** `drills[]`, the runbook walk fields, and
+**EVIDENCE:** re-run the single gate command above; it must still exit 0 after "Phase 8 -- Drill the alert, then package the verdict".
+
+## Stop conditions
+
+Stop and report -- do not sign off, do not guess -- when any of these is true.
+
+1. **The alert rules cannot be enumerated** (no cluster access, no deployed config). Record
+   the source `UNAVAILABLE`; the verdict cannot be `PASS`. "I reviewed the alerts" without
+   the deployed rules is the defect, not the finding.
+2. **An SLO has no SLI, or the target is above the measured baseline.** Stop and fix the SLO
+   with the owner; do not lower the target to make the record pass.
+3. **The budget arithmetic cannot be reconciled** to the target and window. One of the three
+   numbers is wrong; stop until it is not.
+4. **An alert has no runbook, no owner, or a page alert has never fired or been drilled.**
+   Write the runbook, name the owner, or record it as a blocking risk. Do not file the alert
+   as covered.
+5. **A retry is non-idempotent or its worst case exceeds the deadline.** This is a
+   production incident waiting for load; it is a blocking risk and does not ship.
+6. **A user-facing dependency has no degraded mode.** Stop: the first dependency outage is
+   the design review, and it is too late then.
+7. **The trace backend or log store is unreachable.** Mark the check `PLANNED`; never write a
+   trace id you did not retrieve.
+8. **An incident action item has no owner or no due date.** The review is a narrative until
+   the action has both; `FAIL`, not `CONDITIONAL`.
+9. **The record still contains `<...>`, `TODO`, `TBD` or an unknown value.** Exit 1 is the
+   answer. Fill it or delete the claim; do not loosen the checker.
+10. **The verdict and the content disagree.** The checker refuses it; that is the gate doing
+    its job, not an obstacle.
+
+## What the gate does not prove
+
+Stated so nobody over-trusts exit 0: it proves the fields exist, the arithmetic reconciles,
+the cross-references resolve, the runbook files are structurally usable, and every unproven
+item is named in the risk register. It cannot prove a value is true, that a metric series
+exists, that a drill actually happened, that an owner accepted a risk, or that a cited URL is
+reachable. A fabricated `PASSED` line passes. The gate makes an unverifiable claim specific
+and reviewable; it does not make it true.
 
 ## Definition of done
 
-- Every SLI names an operation, a measurement source, and a window, and is measured near the user.
-- The error-budget policy is written with thresholds and an owner, and its invocation history is recorded.
-- Every alert has a severity, an owner, and a runbook with literal commands, and the page load is counted.
-- A real trace was captured across an asynchronous hop, and the sampling policy does not discard errors.
-- Every postmortem action item has an owner and a date, and the closure rate is measured.
-- Every unexecuted check is labelled `PLANNED` or `UNAVAILABLE` with its exact command.
+- The record exists at the named path and exits **0** under `--signoff`.
+- Every SLO maps to an SLI and its budget arithmetic reconciles.
+- Every alert has an owner, a runbook with literal commands, and a verified series state.
+- Every user-facing dependency has a timeout, a retry rule, a containment and a verified
+  degraded mode.
+- Every incident action has an owner and a due date; `incident_metrics` match the rows.
+- The verdict is stated plainly, with the carried risks and their owners.
 
-## Evidence to record
+The done/ship evidence block itself belongs to `project-quality-chain`; the deploy decision
+belongs to `senior-release-gate`. This file supplies the reliability evidence they consume.
 
-| Phase | Artifact |
-|---|---|
-| 1 | SLI table with operation, type, source query, window, and measurement point |
-| 2 | SLO document; written error-budget policy; computed budget; invocation history |
-| 3 | Alert inventory with symptom/severity/owner/runbook; pages-per-week; un-fireable alert list |
-| 4 | Captured trace id across the async hop; sampling config; correlated log line; span status |
-| 5 | Dashboard query; four golden signals; top series counts; label audit; retention config |
-| 6 | Runbooks with literal commands; severity table; incident-commander assignment; timeline |
-| 7 | Postmortem document; action-item register with owners and dates; closure rate; fix verification |
-| 8 | Drill record with the alert that fired; runbook walkthrough notes; burn-rate delta; carried risks |
+## Verification
 
-## Failure modes a naive reviewer misses
+```powershell
+# the gate against its own fixtures: 25 cases, exit 0 when all behave
+node <skill>/scripts/check-reliability-record.mjs --self-test
 
-1. **Cause-based paging.** CPU alerts on a service that is serving fine train the rotation to ignore the pager, so the real page is ignored too.
-2. **An SLO with no consequence.** Nobody stops shipping when the budget burns; the SLO is theatre and the dashboard is decoration.
-3. **Percentile mistakes.** Reporting the mean while the pain is p99, or a six-hour rolling p99 that averages away a ten-minute outage.
-4. **Availability measured at the load balancer**, ignoring client-side failures, DNS resolution, and the CDN, so an outage is invisible to the SLO.
-5. **Sampling that discards the errors.** Head sampling at one percent is precisely wrong for debugging the incident you are in.
-6. **Infrastructure monitored, business transaction not.** Every pod is green and checkout has been failing for twenty minutes.
-7. **Unbounded metric cardinality.** A user id label either explodes the bill or gets dropped silently, and the metric you needed is gone.
-8. **Postmortem action items with no owner and no date.** The same incident recurs and the write-up is treated as the fix.
-9. **Blame language.** The next near-miss is reported late or not at all, which is how a small outage becomes a data loss event.
-10. **Alert and config drift.** The alert references a metric renamed two quarters ago and can never fire, while the dashboard silently shows nothing.
-11. **Runbooks written for the author.** Implicit context, missing commands, and an assumed access path that the responder at 3 a.m. does not have.
-12. **A silent telemetry gap treated as health.** The collector is down, the series is absent, and every alert that depends on that series evaluates as fine.
-13. **An untested alert.** Nobody has ever seen it fire, so the first firing is during a real incident and the routing is wrong.
+# your record
+node <skill>/scripts/check-reliability-record.mjs <record.json> --repo . --signoff
+```
 
-## Sources
+## References
 
-- [Google SRE Book — Service Level Objectives](https://sre.google/sre-book/service-level-objectives/) — SLI/SLO/error-budget definitions and selection rules.
-- [Google SRE Workbook — Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/) — multi-window, multi-burn-rate alerting.
-- [Google SRE Book — Being On-Call](https://sre.google/sre-book/being-on-call/) — on-call load and alert-quality expectations.
-- [Google SRE Book — Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/) — the four golden signals and percentile pitfalls.
-- [Google SRE Book — Postmortem Culture](https://sre.google/sre-book/postmortem-culture/) and the [SRE Workbook chapter](https://sre.google/workbook/postmortem-culture/) — trigger vs cause, blamelessness, and follow-through.
-- [OpenTelemetry — Observability Primer](https://opentelemetry.io/docs/concepts/observability-primer/), [Traces](https://opentelemetry.io/docs/concepts/signals/traces/), and [Sampling](https://opentelemetry.io/docs/concepts/sampling/) — signal model, span semantics, and sampling policy.
-- [OpenTelemetry specification](https://opentelemetry.io/docs/specs/otel/) — semantic conventions used for correlated fields.
-- [PagerDuty Postmortems](https://postmortems.pagerduty.com/) and [PagerDuty Incident Response](https://response.pagerduty.com/) — the public corpus and the response process.
-- [NIST SP 800-61r3](https://csrc.nist.gov/pubs/sp/800/61/r3/final) — incident response recommendations to reconcile with the SRE process.
+- [Google SRE Book -- Service Level Objectives](https://sre.google/sre-book/service-level-objectives/) -- SLI/SLO/error-budget definitions and selection rules.
+- [Google SRE Workbook -- Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/) -- multi-window, multi-burn-rate alerting.
+- [Google SRE Book -- Being On-Call](https://sre.google/sre-book/being-on-call/) -- on-call load and alert-quality expectations.
+- [Google SRE Book -- Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/) -- the four golden signals and percentile pitfalls.
+- [Google SRE Book -- Postmortem Culture](https://sre.google/sre-book/postmortem-culture/) and the [SRE Workbook chapter](https://sre.google/workbook/postmortem-culture/) -- trigger vs cause, blamelessness, and follow-through.
+- [OpenTelemetry -- Observability Primer](https://opentelemetry.io/docs/concepts/observability-primer/), [Traces](https://opentelemetry.io/docs/concepts/signals/traces/), and [Sampling](https://opentelemetry.io/docs/concepts/sampling/) -- signal model, span semantics, and sampling policy.
+- [OpenTelemetry specification](https://opentelemetry.io/docs/specs/otel/) -- semantic conventions for correlated fields.
+- [PagerDuty Postmortems](https://postmortems.pagerduty.com/) and [PagerDuty Incident Response](https://response.pagerduty.com/) -- the public corpus and the response process.
+- [NIST SP 800-61r3](https://csrc.nist.gov/pubs/sp/800/61/r3/final) -- incident response recommendations to reconcile with the SRE process.

@@ -109,13 +109,16 @@ for (const dir of dirs) {
   if (!body.trim()) fail("E5", `skills/${dir}: body is empty`);
   // Strip URLs first: "https://docs.arc42.org/home/" is not an absolute machine path.
   const withoutUrls = body.replace(/https?:\/\/\S+/g, "");
-  const abs = /[A-Za-z]:\\|\/home\/|\/Users\/|\/mnt\/c\//.exec(withoutUrls);
+  // E5 - the defect is the AUTHOR's install path leaking into a shipped body, not a host fact.
+  // A skill may legitimately say where Chrome, VirtualBox or Python lives on the reader's machine;
+  // what must never appear is `/Users/<someone>/.dsh/...`, the path this pack was written on.
+  const abs = /[A-Za-z]:\\[^\s`"']*\\\.dsh\\|\/home\/[^/\s]+\/\.dsh\/|\/Users\/[^/\s]+\/\.dsh\//i.exec(withoutUrls);
   if (abs) {
-    fail("E5", `skills/${dir}: body cites an absolute path (${abs[0]})`);
+    fail("E5", `skills/${dir}: body cites the author's install path (${abs[0]})`);
   }
 
-  // E6
-  const cited = [...body.matchAll(/references[\\/][A-Za-z0-9_./\\-]+\.md/g)].map((m) => m[0].replace(/\\/g, "/"));
+  // E6 - a path inside a URL is a citation of someone else's repository, not a file we ship.
+  const cited = [...withoutUrls.matchAll(/references[\\/][A-Za-z0-9_./\\-]+\.md/g)].map((m) => m[0].replace(/\\/g, "/"));
   for (const rel of new Set(cited)) {
     if (!existsSync(join(skillsDir, dir, rel))) {
       fail("E6", `skills/${dir}: cited path "${rel}" does not exist`);

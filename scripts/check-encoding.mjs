@@ -21,7 +21,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MARKER = /^[ \t]*<!--[ \t]*deliberate-mojibake-examples[ \t]*-->[ \t]*$/m;
 const TEXT_EXTENSIONS = new Set([".md", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".ps1", ".txt", ".php", ".py"]);
-const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".github/workflows/node_modules"]);
+// `fixtures` is skipped on purpose: a fixture that proves BOM, UTF-16 or mojibake DETECTION has to
+// contain those bytes. Scanning them would report the evidence as the defect.
+const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".github/workflows/node_modules", "fixtures"]);
 
 // UTF-8 bytes of cp1252-misread characters, as hex. Even-offset matches only: a hit at an odd index
 // spans two bytes and is not a character.

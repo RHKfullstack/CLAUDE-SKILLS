@@ -1,161 +1,222 @@
 ---
 name: senior-threat-model
-description: Produce a threat model - assets, trust boundaries, entry points, STRIDE-style threat enumeration, abuse cases, mitigations and the residual risk that remains.
+description: Use when designing or changing a trust boundary - auth, payment, upload, tenancy, external API - or when asked to threat model. Ships one committed THREAT-MODEL and a checker that refuses an asset with no value, a control with no owner and a boundary nothing crosses.
 ---
 
 # Senior Threat Model
 
-Produce a threat model that changes engineering decisions: a bounded scope, a diagram with real trust boundaries, systematically enumerated threats, ranked risks, and mitigations each mapped to a testable requirement.
+Produce a threat model that changes a design decision, not a document. The deliverable is one
+committed `THREAT-MODEL.md` whose assets carry a value and a reason, whose trust boundaries name
+the data crossing them, whose STRIDE rows each name a boundary and an entry point, whose controls
+have a roster owner and a named verification, and whose accepted risk carries a residual decision
+and an expiry. It passes the bundled checker or it is not a model.
 
-> **Stack:** for a Laravel/PHP + MySQL/Redis or React/Vite target, also load `stack-php-mysql` - it supplies the executable command for each phase below. Do not label a check `UNAVAILABLE` before checking that file.
+> For stack-specific test commands, load `stack-php-mysql`, `stack-python` or `stack-index`.
+> The gate itself is stack-neutral.
 
 ## When this applies
 
-- A new system, service, integration, or data flow is being designed.
-- A significant change alters a trust boundary: new external API, new third-party processor, new authentication path, new tenant model.
-- A compliance or review process requires documented threat analysis (NIST SP 800-53 RA-3, Microsoft SDL).
-- A security incident revealed a class of threat nobody had considered.
-- An AI/LLM feature is being added, which brings a distinct threat set ([OWASP LLM Top 10](https://genai.owasp.org/llm-top-10/)).
+- A new system, service, integration or data flow is being designed.
+- A change alters a trust boundary: new external API, new third-party processor, new auth path,
+  new tenant model, new upload or payment path.
+- A compliance or review process requires documented threat analysis.
+- An incident revealed a class of threat nobody had modelled.
+- An AI/LLM feature is being added; it brings indirect injection, tool-use and data-exposure threats.
 
-## When it does not
+## When it does not — hand off, do not stretch this skill
 
-- The system is already built and running and the ask is to reduce exposure; use hardening.
-- The ask is narrow: "is this line injectable" — that is code review.
-- The analysis would have no decision attached to it (nobody can change the design). Say so and produce a risk register entry instead.
+| The ask | Owner |
+|---|---|
+| Reduce exposure on a system already built and running | `senior-system-hardening` |
+| "Is this line injectable", authn/authz in code, PII handling, uploads, tenant scoping | `senior-app-security` / `senior-code-review` |
+| The shape of the system: boundaries, coupling, failure isolation, an ADR | `senior-architecture-review` |
+| Dependency risk, lockfile, SBOM, build provenance | `senior-supply-chain-audit` |
+| Licence class, KYC tiers, retention, market matrix | `casino-compliance` |
+| Whether the tests prove the mitigation | `senior-test-adequacy` |
+| The analysis has no decision attached (nobody can change the design) | Say so; write a risk-register entry, not a model |
 
-## Core rule
+A threat model models *design decisions at trust boundaries*. It does not re-review code, and it
+does not audit dependencies. Name the handoff in the model's Scope section.
 
-**This skill never opens with a question about authorisation, ownership, or scope.** The repository is the scope. Derive it, state the assumption in one line, and produce the model in the same turn.
+## The artifact
 
-A threat model is an engineering artifact, not a document. Every threat must end in one of four decisions — mitigate, transfer, accept, or eliminate — with an owner and a verifiable control. Anything else is a list of fears.
+One file per system and design version, committed in the repository it describes:
 
-## Phase 1 — Scope, assets, and assumptions
+```
+docs/security/THREAT-MODEL-<system>.md
+```
 
-1. **State the scope you will model, derived from the repository** - the services, the identity provider, the payment gateway, the datastore, and the third parties the code calls. Write it as an assumption with the file or config that proves it. **Never ask the owner to classify the system** ('is this our own app', 'a client gateway', 'an authorised test fixture'): read the code, state what you found, and proceed. Anything genuinely absent from the repository is an assumption marked unverified, not a question.
-2. Enumerate assets by value: credentials and keys, personal or regulated data, money movement, availability of the service, and reputation.
-3. For each asset, state the properties that matter. For security, those are confidentiality, integrity, non-repudiation, accountability, authenticity and resistance ([ISO/IEC 25010 security characteristic](https://iso25000.com/index.php/en/iso-25000-standards/iso-25010), as rendered by the ISO 25000 portal — a secondary rendering, not the ISO text itself). Availability is a Reliability sub-characteristic, not a security one: name it separately so "the service was up" is never recorded as a security property.
-4. List the actors: anonymous internet user, authenticated user, tenant administrator, internal service, operator, third-party integration, and the malicious insider.
-5. State assumptions explicitly and mark each one as verified or unverified. "The load balancer terminates TLS and forwards a trusted client IP header" is an assumption with a real consequence.
-6. **State the risk tolerance you are modelling against** - financial loss, regulatory breach, data exposure - and mark it as an assumption with the reason. Ask the owner only when a register decision cannot be made without it, and then ask one plain question, never a numbered menu.
-7. EVIDENCE: scope statement, asset/property table, actor list, assumption register with verification status.
+Use the repository's existing security-docs directory if it already has one; do not create a
+second convention. Start from `templates/THREAT-MODEL.template.md`. A complete, passing worked
+example — including the files it cites — is at `templates/example/THREAT-MODEL.md`.
 
-## Phase 2 — Model the system and its trust boundaries
+Run the gate from the repository root:
 
-1. Draw a data flow diagram with four element types only: external entity, process, data store, data flow.
-2. Mark every trust boundary — a line that data crosses where the level of trust changes. If a diagram has no boundaries drawn, the model is decorative.
-3. Mark the authentication and authorisation decision points; there should be a visibly small number of them.
-4. Mark where data changes representation: deserialization, parsing, decryption, template rendering, shell invocation.
-5. Mark where data leaves your control: outbound webhooks, third-party APIs, log sinks, analytics, backups, model providers.
-6. Keep the diagram at one level of abstraction; a second, more detailed diagram for the highest-risk flow.
-7. EVIDENCE: the DFD itself, stored in the repo next to the code, with the boundary list written out.
+```powershell
+node <skill-dir>/scripts/check-threat-model.mjs --model docs/security/THREAT-MODEL-checkout.md --root .
+```
 
-## Phase 3 — Enumerate entry points and data flows
+- `--root` is the repository the model describes; every backticked path in the model is resolved
+  against it.
+- Exit `0` = the model passes. Exit `1` = refused, with every problem listed. Exit `2` = usage or
+  I/O error.
+- Fix the model, never the checker. Deleting rows to pass is a false claim, not a cleanup.
 
-1. List every entry point with its authentication requirement and its input validation point.
-2. List every data flow with its protocol, direction, and the trust level at each end.
-3. Include non-obvious flows: health checks, metrics scrapers, admin consoles, debug ports, backup jobs, CI deploy hooks, queue consumers, scheduled jobs, and the supply chain.
-4. Include the build and deploy path as a flow into production — it is an entry point with production privilege.
-5. Include the human path: how an operator runs a command, and what that command can do if the input is wrong.
-6. For each flow that crosses a boundary, name which side validates and which side must not be trusted.
-7. EVIDENCE: entry-point table (path, auth, validation, boundary crossed) and flow table.
+## Schema — what each section must contain
 
-## Phase 4 — Systematic threat enumeration
+| # | Section | Required content |
+|---|---|---|
+| 1 | Model control | System, Design version, Model date, Risk tolerance, Model owner (owner ID), Peer review (`Name YYYY-MM-DD`), Standards editions, Build and ops path (`in scope` or `out of scope — reason`), Cross-check |
+| 2 | Ownership | Owner roster: `OWNER-<n>` ID, name, remit. Every control owner and residual accepter must be an ID from this table |
+| 3 | Scope | One paragraph, at least 120 characters, naming real repository paths in backticks; out-of-scope systems and their owners |
+| 4 | Assumptions | `ASM-<n>`; `verified` needs a backticked path that proves it, `unverified` needs the consequence when it stops being true |
+| 5 | Diagram | A fenced `mermaid` data-flow diagram in which every boundary ID appears (the gate checks presence and agreement, not mermaid semantics) |
+| 6 | Assets | `A-<n>`; value `<level> — <reason>`, security properties, availability impact, evidence path |
+| 7 | Trust boundaries | `B-<n>`; source and destination zone (they must differ), the data crossing |
+| 8 | Entry points | `EP-<n>`; channel, auth, validation, and every boundary the flow crosses (comma-separated, so an outbound call is modelled on the entry point that starts it) |
+| 9 | Threats | `T-<n>`; STRIDE, boundary, entry point, asset, concrete scenario, weakness ID, likelihood and impact as `<level> — <reason>`, decision |
+| 10 | Controls | `C-<n>`; threat, roster owner, control, standard with edition, verification, detection, status, ticket for planned work |
+| 11 | Residual risk | One row per accepted threat: what remains, detection, review date after the model date, accepting owner |
+| 12 | Re-model triggers | At least two; at least one names the boundary, entry point, asset or threat that would force a new model |
 
-1. Apply STRIDE per element, not per system: Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege. Walk each DFD element through all six.
-2. Apply the OWASP Top 10:2025 and API Top 10 as a checklist over the flows ([OWASP Top 10:2025](https://top10.owasp.org/2025/) — A03 is Software Supply Chain Failures and A10 is Mishandling of Exceptional Conditions, neither of which existed in the 2021 list — and [OWASP API Security Top 10](https://owasp.org/API-Security/)).
-3. Apply privacy-specific threats for personal data using LINDDUN: linking, identifying, non-repudiation, detecting, data disclosure, unawareness, non-compliance.
-4. For any AI/LLM feature, apply the LLM Top 10: prompt injection (direct and indirect), insecure output handling, training-data poisoning, model denial of service, supply-chain risk, sensitive information disclosure, insecure plugin design, excessive agency, overreliance, model theft.
-5. Use attack trees for the two highest-value assets: root node is the attacker's objective, children are alternative means, leaves are concrete preconditions.
-6. Map each identified threat to a weakness class so it is actionable: [CWE Top 25](https://cwe.mitre.org/top25/) — CWE-79, CWE-89, CWE-22, CWE-502, CWE-862, CWE-918. Ranks are edition-specific: the [2025 archive](https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html) shows the 2025 ranks as #1 CWE-79, #2 CWE-89, #3 CWE-352, #4 CWE-862, #5 CWE-787, so re-check the ranks when MITRE rolls the list over.
-7. Include abuse cases and not only misuse cases: the legitimate feature used at scale for illegitimate ends (bulk enumeration, credential stuffing, resource exhaustion, scraping).
-8. EVIDENCE: threat table with element, STRIDE/other category, weakness ID, and the specific scenario in one sentence.
+## What the gate refuses
 
-## Phase 5 — Rank and prioritise
+Each refusal is a defect in the model, not a formatting preference:
 
-1. Score each threat on likelihood and impact with a stated rationale, not a bare number.
-2. Use a transparent method — a documented DREAD-style score or the organisation's existing risk matrix — and apply it consistently.
-3. Weight by exposure: an unauthenticated internet-facing path outranks an authenticated internal one at equal technical severity.
-4. Weight by detectability: a threat that leaves no trace is worse than one that trips an alert.
-5. De-duplicate threats that share a root cause and a single fix; one missing authorization check may produce twelve findings.
-6. Re-rank after considering existing controls — a mitigated threat carried forward as "high" hides the real gaps.
-7. EVIDENCE: ranked risk register with method, score, rationale, and existing-control column.
+1. A placeholder in a required cell — `<...>`, `TODO`, `TBD`, `FIXME`, `unknown`, `n/a`, or a cell that is only a dash.
+2. An asset whose value is a bare level with no reason, or whose security-properties list is empty.
+   Availability is a reliability property here: it goes in its own column.
+3. A boundary that no entry point crosses, or that no threat names.
+4. An entry point that lists a boundary that does not exist.
+5. A threat with no boundary, or one whose entry point does not cross the named boundary.
+6. A threat with no asset, a scenario shorter than 40 characters or a bare category name, or a
+   weakness that is not `CWE-<n>`, `LLM<nn>`, `API<n>` or `A<nn>`.
+7. A score without a level and a written reason.
+8. A non-accept threat with no control; a control whose owner is not on the roster.
+9. A standard reference without a format and an edition: `ASVS v5.0.0-1.2.5`, `NIST AC-2`,
+   `CIS 16.12` — and the edition must be declared in Model control.
+10. A verification that names nothing runnable (a command, rule or path in backticks), or a
+    backticked path that does not exist under `--root`.
+11. An accepted threat without a residual statement, a detection, a future review date and an
+    accepting owner.
+12. A diagram that does not mark every boundary; a peer review that is missing or is the model
+    owner.
 
-## Phase 6 — Mitigations mapped to verifiable controls
+## Decisions — four outcomes, no fifth
 
-1. For each threat, choose mitigate, transfer, accept, or eliminate, and name the owner.
-2. Write each mitigation as a requirement that can be verified: not "sanitise input" but "all values reaching the SQL layer are parameterised, verified by a lint rule and a test with a quote character in the payload".
-3. Map mitigations to a standard control ID so verification is not inventing its own bar: [OWASP ASVS](https://owasp.org/www-project-application-security-verification-standard/) requirement, [NIST SP 800-53](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) control, or a CIS safeguard number from the [18 CIS Critical Security Controls](https://www.cisecurity.org/controls/cis-controls-list).
-4. Define the detection for threats that are not fully preventable — the log line, metric, or alert that would reveal exploitation.
-5. Define the residual risk for each accepted threat, with a review date.
-6. Identify which mitigations are already implemented and which are new work; the model's output is a backlog item list, not a report.
-7. EVIDENCE: mitigation table with decision, owner, control ID, verification method, and detection.
+| Decision | Requires | Gate check |
+|---|---|---|
+| mitigate | A control with a roster owner, a verification, a detection, and a ticket when planned | Section 10 row; planned rows need a ticket |
+| transfer | A control naming the instrument (contract, processor, insurer) and its verification | Section 10 row; verification path must exist |
+| eliminate | A control that removes the path, with verification showing it is gone | Section 10 row |
+| accept | A residual statement, a detection that would reveal exploitation, a review date, an accepting owner | Section 11 row; no control row |
 
-## Phase 7 — Record, review, and keep it alive
+The model's output is the backlog: every `planned` control is a work item, linked to its threat ID
+by the control row. A control marked `implemented` still needs a named verification; "already
+done" is not evidence.
 
-1. Store the model in the repository beside the code it describes; a wiki page with no owner rots in one quarter.
-2. Record the model date, the participants, the scope revision, and the version of the design it applies to.
-3. Note the signals for re-modelling: new trust boundary, new data class, new entry point, a shipped feature that invalidates an assumption.
-4. Convert mitigations into tracked work items with acceptance criteria, and link them back to the threat IDs.
-5. Re-run the model at the design review of the next change that touches a boundary, not on an annual calendar.
-6. Reference the architectural decisions the model produced as ADRs so the reasoning survives refactoring ([adr.github.io](https://adr.github.io/)).
-7. Confirm the threat IDs are stable and referenced by the tests, tickets, and code comments that implement the mitigations.
-8. Confirm the diagram and register are readable by an engineer who joins the team later, with no tribal context required to interpret them.
-9. Re-issue the model with a version bump when a boundary changes, and diff it against the previous version in review.
-10. EVIDENCE: committed model file, work items linked to threat IDs, ADR list, agreed re-model triggers, version diff.
+## Sourcing rules — what counts as evidence
 
-## Phase 8 — Validate the model
+- **Scope is derived, not asked.** Read the repository, name the real paths, state the assumption.
+  Never open with a question about authorisation, ownership or scope.
+- **A path is proof of existence, not of correctness.** The checker proves the file exists; it
+  cannot prove the file is the right control, or that a command passes. Say what you ran.
+- **Verified means verified.** An assumption marked `verified` must cite the file that proves it.
+  If no file can, mark it `unverified` and write the consequence.
+- **Pin editions.** Name the edition you actually applied in Model control. An undated citation
+  cannot be re-checked after the next revision.
+- **No invented thresholds, fees, licence classes or statistics.** If a value must come from the
+  client's licence, contract or instrument, say exactly that and record it as an assumption.
 
-1. Walk the model with someone who did not write it and who knows the system; capture the threats they add and credit them in the document.
-2. Cross-check the model against a known incident or a public breach in the same domain, and confirm the model would have surfaced that path.
-3. Verify each mitigation exists as a test, lint rule, policy check, or monitoring alert — not as a sentence in a document.
-4. Re-score after mitigations land; a model whose top risk never changes is not being used to make decisions.
-5. Record the model's limitations: what the participants did not know, and which assumptions carried the most weight.
-6. Confirm the model is discoverable from the code it describes, for example linked from the service README.
-7. EVIDENCE: review notes, cross-check result, mitigation-to-control traceability, re-scored register, model location.
+## Stop conditions
+
+Stop and report — do not fill the gap with a guess:
+
+- **STOP-1:** No repository or design artifact exists to derive the scope from. State what is
+  missing and return nothing; do not invent boundaries or entry points.
+- **STOP-2:** No second reviewer is available. A threat model is walked with someone who did not
+  write it; the peer-review field is not self-signable. The model is not done.
+- **STOP-3:** The risk tolerance is a business decision the repository cannot supply. Ask exactly
+  one plain question. If it goes unanswered, do not invent a tolerance and do not rank.
+- **STOP-4:** A mitigation has no path to a ticket or an owner. Record it as unowned work and stop;
+  an implemented claim without a verification is the same failure.
+- **STOP-5:** The asset, boundary or control belongs to another system (gateway internals, hosting,
+  licensing, a vendor contract). Hand it to the owning team or skill; do not model it as in scope.
+- **STOP-6:** The gate fails and you disagree with a rule. Fix the model, or amend template and
+  checker together in the same change. Never delete a row or weaken the check to pass.
+
+## Procedure — one artifact row at a time
+
+1. **Scope and control block.** Read the repository; fill System, Design version, Model date, Risk
+   tolerance, Model owner, Standards editions, Build and ops path, Cross-check.
+2. **Roster and assumptions.** Name the owners; mark each assumption verified (with a path) or
+   unverified (with the consequence).
+3. **Diagram and boundaries.** Draw the mermaid DFD; put every boundary on an edge; list the data
+   crossing each one.
+4. **Entry points.** Every input path with auth and validation, including admin, queue, scheduled,
+   build/deploy and operator paths. An outbound flow is modelled on the entry point that starts it.
+5. **Assets.** Value with a reason; confidentiality/integrity/non-repudiation/accountability/
+   authenticity; availability impact separately; evidence path.
+6. **Threats.** Walk each boundary through STRIDE; write the concrete scenario, name the weakness,
+   score with a reason.
+7. **Controls.** One row per decision; owner from the roster; standard with edition; verification
+   command or path; detection signal; ticket when planned.
+8. **Residual risk.** For each accept: what remains, how you would learn it happened, when it is
+   reviewed, who accepts it. Write the re-model triggers.
+9. **Peer review and gate.** Walk the model with the reviewer, record their name and date, run the
+   checker. Paste the PASS line into the change or the risk record.
 
 ## Definition of done
 
-- The DFD has drawn trust boundaries and is committed beside the code it models.
-- Every threat names a scenario rather than a category, and maps to a weakness or control identifier.
-- Every threat ends in mitigate, transfer, accept, or eliminate, with a named owner.
-- Accepted risks carry an expiry date and a defined detection.
-- The model states the design version it applies to and the triggers that force a re-model.
+- `node <skill-dir>/scripts/check-threat-model.mjs --model <path> --root .` exits `0` and its
+  output is included in the change or report.
+- The peer-review field names a real reviewer who is not the model owner, with a date on or after
+  the model date.
+- The model is committed at the path above.
+- The report names the top residual risk, its detection and its expiry date.
 
-## Evidence to record
+Evidence line the model itself carries:
 
-| Phase | Artifact |
-|---|---|
-| 1 | Scope statement; asset/property table; assumption register |
-| 2 | Committed DFD; boundary list; auth decision points |
-| 3 | Entry-point table; flow table including build and ops paths |
-| 4 | Threat table with category and CWE/LLM/OWASP mapping |
-| 5 | Ranked risk register with method and rationale |
-| 6 | Mitigation table with owner, control ID, verification, detection |
-| 7 | Committed model; linked work items; ADRs; re-model triggers |
+```
+EVIDENCE: docs/security/THREAT-MODEL-checkout.md — node <skill-dir>/scripts/check-threat-model.mjs
+--model docs/security/THREAT-MODEL-checkout.md --root . → PASS, exit 0 (4 assets, 5 boundaries, 6 threats)
+```
 
-## Failure modes a naive reviewer misses
+## Failure modes this gate now prevents
 
-1. **Threat modelling the box, not the boundaries.** Effort goes into enumerating features inside the trusted zone while the actual risk sits at the two lines where unauthenticated input crosses in.
-2. **No DFD, or a DFD with no boundaries.** A diagram that connects everything at one trust level produces no boundary threats, which are most of them.
-3. **Generic threats instead of scenarios.** "SQL injection" is a category; "the tenant filter is applied in the controller and omitted in the export job" is a threat. Only the second one leads to a fix.
-4. **Assumptions left implicit.** The model depends on a header being trustworthy, a network being private, or a queue being internal, and nobody wrote it down — so nobody notices when it stops being true.
-5. **Excluding the build and ops path.** The CI token, the deploy role, and the operator's shell are entry points with production privilege and are almost always out of scope on paper.
-6. **Mitigation stated as intention.** "We will validate input" is unverifiable and will not be. Every mitigation needs a test or a lint rule.
-7. **Ignore-the-insider.** Every actor is external; the malicious or compromised employee, the over-broad service account, and the stale contractor account are unmodelled.
-8. **LLM features modelled with a web threat list only.** Indirect prompt injection arrives through retrieved documents and tool output, not through the user's input field, so input validation at the edge misses it entirely.
-9. **One-time exercise.** The model is produced for the audit and never revisited, so it describes an architecture that was replaced six months later.
-10. **Ranking without rationale.** Scores with no written justification are unarguable, so the loudest stakeholder determines priority instead of the analysis.
+1. **Decorative boundaries.** A boundary no entry point crosses, or no threat names, fails.
+2. **Floating threats.** A threat with no boundary, or with an entry point that does not cross it,
+   fails.
+3. **Category scenarios.** "SQL injection" names a weakness class, not a path; the row fails until
+   it names the boundary, the entry point and the concrete flow.
+4. **Ownerless mitigations.** An owner not on the roster fails; "security team" is not an owner.
+5. **Accepted risk with no expiry or detection.** The residual row is required and the review date
+   must be after the model date.
+6. **The template shipped as the answer.** Every placeholder is refused; a skeleton cannot pass.
+7. **The build and operator path quietly omitted.** If the model control says the build path is in
+   scope, an entry point must exist for it.
+8. **A checker edited to pass.** That is now a deliberate false claim, not an accident; the gate is
+   a floor, and the peer review is the truth step.
+
+## Limits
+
+The checker validates structure, required fields, real paths and cross-references. It cannot prove
+a threat is real, that a control works, that a mermaid diagram renders, or that a verification
+command passes. A path can point at the wrong file. Those are the peer reviewer's job and the
+named verification's job; the gate exists so a paragraph cannot stand in for either.
 
 ## Sources
 
-- [OWASP Threat Modeling Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Threat_Modeling_Cheat_Sheet.html) — process, DFD conventions, and STRIDE application.
-- [OWASP Application Security Verification Standard](https://owasp.org/www-project-application-security-verification-standard/) — the verification bar mitigations map to.
-- [OWASP Top 10:2025](https://top10.owasp.org/2025/) — risk classes applied per flow in Phase 4; A03 is Software Supply Chain Failures and A10 is Mishandling of Exceptional Conditions. The [project hub](https://owasp.org/www-project-top-ten/) indexes earlier editions.
-- [OWASP API Security Top 10](https://owasp.org/API-Security/) — API-specific threats including object and function level authorisation.
-- [OWASP LLM Top 10](https://genai.owasp.org/llm-top-10/) — prompt injection, insecure output handling, excessive agency.
-- [CWE Top 25](https://cwe.mitre.org/top25/) and the [CWE Top 25 2025 archive](https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html) — weakness IDs that make threats actionable; ranks quoted in this body are 2025 ranks.
-- [NIST SP 800-53 Revision 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) — RA-3 risk assessment and SA-11 developer testing.
-- [Microsoft Security Development Lifecycle](https://www.microsoft.com/en-us/securityengineering/sdl/) — threat modelling as a required SDL practice.
-- [Architecture Decision Records](https://adr.github.io/) — recording the design decisions the model forces.
-- [CIS Controls](https://www.cisecurity.org/controls) — safeguard IDs for mitigation mapping; the enumerated list is the [18 CIS Critical Security Controls](https://www.cisecurity.org/controls/cis-controls-list).
-- [ISO/IEC 25010](https://iso25000.com/index.php/en/iso-25000-standards/iso-25010) — the ISO 25000 portal's rendering of the standard, not the ISO text itself; the security characteristics that define each asset's required properties.
+| Source | Used for |
+|---|---|
+| [OWASP Threat Modeling Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Threat_Modeling_Cheat_Sheet.html) | Process, DFD conventions, STRIDE application |
+| [OWASP ASVS 5.0.0](https://owasp.org/www-project-application-security-verification-standard/) | Control mapping; reference format `v5.0.0-1.2.5`, stable release 30 May 2025 |
+| [OWASP Top 10:2025](https://top10.owasp.org/2025/) | Risk classes applied per flow; A03 Software Supply Chain Failures, A10 Mishandling of Exceptional Conditions |
+| [OWASP API Security Top 10](https://owasp.org/API-Security/) | Object- and function-level authorisation threats |
+| [OWASP LLM Top 10](https://genai.owasp.org/llm-top-10/) | Indirect injection, insecure output handling, excessive agency |
+| [CWE Top 25](https://cwe.mitre.org/top25/), [2025 archive](https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html) | Weakness IDs; 2025 ranks #1 CWE-79, #2 CWE-89, #3 CWE-352, #4 CWE-862, #5 CWE-787 |
+| [NIST SP 800-53 Rev. 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) | Control IDs for the control mapping (`NIST AC-2`) |
+| [CIS Controls](https://www.cisecurity.org/controls/cis-controls-list) | Safeguard IDs for the control mapping (`CIS 16.12`) |
+| [Microsoft SDL](https://www.microsoft.com/en-us/securityengineering/sdl/) | Threat modelling as a required design practice |
+| [Architecture Decision Records](https://adr.github.io/) | Recording decisions the model forces |
+| [ISO/IEC 25010](https://iso25000.com/index.php/en/iso-25000-standards/iso-25010) | Security properties; the ISO 25000 portal's secondary rendering, not the ISO text |

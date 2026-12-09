@@ -1,17 +1,17 @@
 # Agent Skills
 
-48 portable agent skills in the canonical `SKILL.md` format: two for design, three stack bridges, eighteen senior engineering audits, seven game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
+50 portable agent skills in the canonical `SKILL.md` format: two for design, three stack bridges, eighteen senior engineering audits, seven game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
 
-Written to be **model- and tool-agnostic**. The instructions are plain markdown with YAML frontmatter â€” no plugin runtime, no SDK, no build step required â€” so the same files work in Claude Code, the Claude apps, the Agent SDK, and any other agent that can read a file.
+Written to be **model- and tool-agnostic**. The instructions are plain markdown with YAML frontmatter - no plugin runtime, no SDK, no build step required - so the same files work in Claude Code, the Claude apps, the Agent SDK, and any other agent that can read a file.
 
-Every skill is a **claim-check procedure**, not an essay. Each phase ends in a named artifact, and a check that was not executed is labelled `PLANNED` or `UNAVAILABLE` â€” never `PASSED`.
+Every skill is a **claim-check procedure**, not an essay. Each phase ends in a named artifact, and a check that was not executed is labelled `PLANNED` or `UNAVAILABLE` - never `PASSED`.
 
 ## Compatibility
 
 | Tool | How it loads | Adapter |
 |---|---|---|
 | **Claude Code** | native `SKILL.md` discovery in `~/.claude/skills/` or `.claude/skills/` | `CLAUDE.md` |
-| **Claude.ai / Desktop** | Settings â†’ Capabilities â†’ Skills â†’ upload a zipped skill folder | â€” |
+| **Claude.ai / Desktop** | Settings - Capabilities - Skills - upload a zipped skill folder | - |
 | **Claude Agent SDK** | native, via the `skills` option | `CLAUDE.md` |
 | **Cursor** | reads `.cursor/rules/*.mdc` | `adapters/cursor-skills.mdc` |
 | **GitHub Copilot** | reads `.github/copilot-instructions.md` | `adapters/copilot-instructions.md` |
@@ -80,12 +80,12 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 | `plannable` | Multi-part implementation work that needs a tracked plan and evidence before a part is checked off. Ships seven guidance modules under `references/plannable/`. |
 | `sandbox-mode` | Security research, pentest, reverse engineering, scraping, capture and fictional content, with the CAPTCHA, card-payment, RE, scraping and device references under `references/`. Targets are synthetic fixtures. |
 
-**Prerequisites.** `plannable` is the only skill with an external binary â€” install the `plannable` CLI, otherwise its phases resolve to `UNAVAILABLE`. `organizer` is rules-only: its reference modules are included, and a separate engine is optional. `sandbox-mode` is rules plus reference files, no runtime.
+**Prerequisites.** `plannable` is the only skill with an external binary - install the `plannable` CLI, otherwise its phases resolve to `UNAVAILABLE`. `organizer` is rules-only: its reference modules are included, and a separate engine is optional. `sandbox-mode` is rules plus reference files, no runtime.
 
 ## How a skill behaves
 
 1. **Progressive disclosure.** Only the `name` and `description` sit in context until the skill is needed; the body loads on use.
-2. **Evidence per phase.** Each phase ends in an `EVIDENCE:` artifact â€” a command output, a `file:line`, a measurement.
+2. **Evidence per phase.** Each phase ends in an `EVIDENCE:` artifact - a command output, a `file:line`, a measurement.
 3. **No silent success.** `PLANNED` and `UNAVAILABLE` are explicit states. A missing tool is reported, not skipped.
 4. **One authority per subject.** `senior-data-migration-safety` owns migration measurement and `senior-release-gate` only summarizes it; `senior-test-adequacy` judges tests while `senior-work-audit` judges the change.
 
@@ -97,14 +97,14 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 https://github.com/RHKfullstack/CLAUDE-SKILLS.git
 ```
 
-The repository root declares `dsh.bundle.patch` â†’ `cordis.patch.yml`, and `index.js` registers all 48 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
+The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 50 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
 
-> Without `dsh.bundle` the installer reports *"This package declares no bundle, so it cannot be managed as a plugin"* â€” the bundle was added in 1.1.0.
+> Without `dsh.bundle` the installer reports *"This package declares no bundle, so it cannot be managed as a plugin"* - the bundle was added in 1.1.0.
 
 ### Everywhere else
 > **Do not install this pack and the DSH senior plugin into the same profile.** Both provide the eleven `senior-*` audits, and a duplicate name is a registration conflict. Install one or the other, not both.
 
-See [INSTALL.md](INSTALL.md) â€” Claude Code, the Claude apps, the Agent SDK, Cursor, Copilot, and any AGENTS.md-reading agent.
+See [INSTALL.md](INSTALL.md) - Claude Code, the Claude apps, the Agent SDK, Cursor, Copilot, and any AGENTS.md-reading agent.
 
 ## Validate
 
@@ -123,7 +123,7 @@ node scripts/validate-skills.mjs
 | `E7` | an adapter is stale |
 | `E8` | README or INSTALL quotes the wrong skill count |
 
-`W1` warns when a body passes 500 lines â€” the progressive-disclosure guidance â€” without failing the build. A skill over that line should move detail into `references/`.
+`W1` warns when a body passes 500 lines - the progressive-disclosure guidance - without failing the build. A skill over that line should move detail into `references/`.
 
 ## Regenerating the adapters
 
@@ -136,7 +136,7 @@ The script validates every skill's frontmatter and fails if a directory name and
 
 ## Requirements
 
-None for use â€” the skills are markdown. Node.js 18+ is needed only to run the adapter generator.
+None for use - the skills are markdown. Node.js 18+ is needed only to run the adapter generator.
 
 ## Proof
 

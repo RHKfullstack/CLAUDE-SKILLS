@@ -1,157 +1,268 @@
 ---
 name: senior-system-hardening
-description: Harden a running system or a build pipeline - least privilege, secrets, network exposure, container and host baselines, logging, backups and recovery, each change tied to a verified control.
+description: Use when a system, image, pipeline or deployment must be hardened or reviewed for attack surface - host config, container privilege, network exposure, TLS, secrets, runner trust, OIDC. Ships a 30-rule gate plus a register that refuses a fix which is still present.
 ---
 
 # Senior System Hardening
 
-Harden a real, running system — host, container, network, service, or cloud account — by measuring its current state, changing it, and proving the change with re-measurement rather than intention.
+Use this skill when a system, image, pipeline or deployment has to be hardened, locked down, baselined or reviewed for attack surface: host and OS configuration, container runtime privilege, network exposure, TLS, credential material, secret handling, CI runner trust, OIDC trust design, audit logging, or recovery.
 
-> **Stack:** for a Laravel/PHP + MySQL/Redis or React/Vite target, also load `stack-php-mysql` - it supplies the executable command for each phase below. Do not label a check `UNAVAILABLE` before checking that file.
+The deliverable is a **gate run with an exit code** plus `hardening-register.json`, in which every finding carries a disposition and every live control carries a command, a shell, how it was read, and the observed output. A paragraph of recommended controls is not a hardening review and is rejected at review.
 
-## When this applies
+> **Stack routing:** for a Laravel/PHP + MySQL/Redis or React/Vite target also load `stack-php-mysql`; for any other language load `stack-index`. Those supply the ecosystem commands a phase needs. Do not label a check `UNAVAILABLE` before checking the routing skill.
 
-- The request is to "harden", "lock down", "reduce attack surface", "remediate findings", or "make this production-safe".
-- A standard must be met: CIS Benchmark, NIST SP 800-53 control family, OWASP ASVS level, or a cloud security pillar.
-- An audit produced findings that must now be fixed and closed with proof.
-- A system is being promoted from dev to production and needs a security baseline.
-- Credentials, certificates, or listening services are suspected to be exposed.
+## The gate - run it before forming an opinion
 
-## When it does not
+`$SKILL` is this skill's base directory (the loader reports it as `skill_resources`). The scanner is `scripts/hardening-gate.ps1`; it writes the result artefacts and exits **0** pass / **1** gate failure / **2** usage or IO error.
 
-- Nothing exists to harden yet — that is design and threat modelling.
-- The ask is to review a diff for a security bug; use code review.
-- The target is a dependency graph rather than a system; use supply-chain audit.
-- The system is mid-incident; contain and restore first, harden afterwards.
+```powershell
+$SKILL = "<skill_resources base directory>"
+$RUN   = ".work/" + (Get-Date -Format "yyyy-MM-dd") + "-hardening"
 
-## Core rule
+# 1. scan the target's configuration surface
+pwsh -NoProfile -File "$SKILL\scripts\hardening-gate.ps1" -Target . -OutDir "$RUN\out"
+#    exit 0 = no rule fired. exit 1 = findings exist. exit 2 = wrong command or path - fix it, never report a pass.
 
-Hardening is measurement → change → re-measurement. Every control you claim must be re-read from the live system after the change, because "I disabled it" and "it is disabled" are different facts. CIS Benchmarks are structured exactly this way: a check, a remediation, and a required audit output ([CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks)).
+# 2. seed the register, then disposition every row it lists
+pwsh -NoProfile -File "$SKILL\scripts\hardening-gate.ps1" -Target . -OutDir "$RUN\out" `
+  -InitRegister -Register "docs/security/hardening-register.json"
+#    exit 1 here is expected: N rows are owed a disposition and all 9 live controls are unevidenced.
 
-## Phase 1 — Inventory and baseline before touching anything
+# 3. record the live evidence, then prove the register
+pwsh -NoProfile -File "$SKILL\scripts\hardening-gate.ps1" -Target . -OutDir "$RUN\out\verify" `
+  -Verify -Register "docs/security/hardening-register.json"
+#    exit 0 = every finding dispositioned and re-proven, every live control evidenced, no expired acceptance.
+```
 
-1. Enumerate the asset: OS and kernel (`uname -a`, `Get-ComputerInfo`), image digest, cloud account and region, service versions.
-2. Enumerate listening sockets and their owning process: `ss -tulpn` / `netstat -ano` / `Get-NetTCPConnection -State Listen`.
-3. Enumerate outbound reachability and firewall rules: `iptables -S`, `nft list ruleset`, `ufw status verbose`, `Get-NetFirewallProfile`.
-4. Enumerate identities and privileged groups: `getent passwd`, `getent group sudo wheel docker`, `Get-LocalGroupMember -Group Administrators`, cloud IAM policy inventory.
-5. Enumerate credentials and keys on disk: `.env`, `id_rsa`, `*.pem`, `*.pfx`, `credentials`, `kubeconfig`, cloud CLI config.
-6. Enumerate scheduled work: `crontab -l`, `systemctl list-timers`, `Get-ScheduledTask`.
-7. Snapshot the baseline into a file so every later claim is a diff against it. EVIDENCE: `baseline.txt` with the outputs above, timestamped, plus the exact commands used.
+`pwsh` (PowerShell 7) where installed, Windows PowerShell 5.1 otherwise; both scripts are 5.1-compatible. A clean claim is valid only with exit 0 from step 3. Exit 0 from step 1 alone says one thing only: no file-level rule fired on the files scanned. Do not lower a severity: the rule catalogue owns it and the gate rejects a register that re-tags a row (`V-SEVERITY`).
 
-## Phase 2 — Identity, access, and credentials
+A CIS benchmark run, `lynis audit system` or `kube-bench` is corroboration, not this gate: name the profile and level, keep the report, read the failures the profile excluded, and still fill the register. A level-1-only pass reported as full compliance is the oldest lie in this domain.
 
-1. Force multi-factor authentication on every human and administrative path; verify by attempting a login without the second factor and capturing the denial.
-2. Remove standing administrative rights; require just-in-time elevation ([NIST SP 800-53](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) AC-6 least privilege, AC-2 account management).
-3. Enumerate accounts with no owner, no login in 90+ days, or shared credentials; disable them and record each one.
-4. Rotate every credential that has ever been in a repository, log, or image layer. Rotation is the only remediation; history rewriting is not.
-5. Replace static credentials with short-lived federated tokens where the platform supports it (OIDC workload identity, instance roles).
-6. Verify secret storage: secrets must come from a manager or injected environment, never from a baked image layer or committed file. ([OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)).
-7. Audit key permissions: private keys must be `0600` and owned by the service account — `find / -name "*.pem" -perm /o+r 2>/dev/null`.
-8. EVIDENCE: login-denial transcript for MFA, disabled-account list, rotation log with timestamps (never the secret value), `ls -l` output for key modes.
+## What this skill owns, and what it hands over
 
-## Phase 3 — Network exposure and transport
+| In scope (this skill) | Out of scope - load the owner |
+|---|---|
+| Host and OS baseline, effective service configuration, listening set, firewall and every perimeter layer, TLS negotiation, container runtime privilege, audit logging, recovery | Application authentication, authorization, PII, security headers and CSP -> `senior-app-security` |
+| Credential material on disk and in history, rotation and revocation, secret injection, OIDC / workload-identity trust design | Build inputs: manifests, lockfiles, registry hosts, integrity hashes, install scripts -> `senior-supply-chain-audit` |
+| CI **runner** trust, **secret handling** inside a job, and **token / OIDC** design | Action pinning, trigger selection and the workflow `permissions:` block as build inputs -> `senior-supply-chain-audit` |
+| The hardening gate, the register and its dispositions | Trust boundaries and STRIDE -> `senior-threat-model`; schema and indexes -> `senior-database-design`; code writing and review -> `senior-code-craft`, `senior-code-review` |
+| Nothing here decides whether tests prove a behaviour, or that a change is ready to ship | `senior-test-adequacy`, `senior-release-gate`, `project-quality-chain` |
 
-1. Reduce the listening set to the minimum; every socket in `ss -tulpn` must have a named consumer and a justification.
-2. Bind administrative interfaces to loopback or a private network only — verify with `ss -tulpn | Select-String ':22|:3306|:6379|:9200|:2375'`.
-3. Verify no container runtime socket is exposed over TCP without TLS; the Docker daemon on `:2375` is root-equivalent access.
-4. Enforce TLS 1.2+ and a modern cipher set; scan the live endpoint: `"Q" | openssl s_client -connect HOST:443 -tls1_2 2>&1 | Select-String 'Protocol|Cipher'`. In PowerShell a piped string closes stdin; `< /dev/null` works only in bash or WSL - state which shell produced the transcript.
-5. Verify the certificate chain, expiry, hostname match, and that no self-signed certificate is trusted in production: `"Q" | openssl s_client -connect HOST:443 -servername HOST 2>&1 | openssl x509 -noout -dates -subject -issuer`.
-6. Check for cleartext protocols still reachable: HTTP that does not redirect, unauthenticated Redis/Memcached/Elasticsearch, SNMP v1/v2c.
-7. Confirm egress is restricted; unrestricted egress turns any foothold into exfiltration ([NIST SP 800-53](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) SC-7 boundary protection).
-8. EVIDENCE: post-change `ss -tulpn` output, `openssl s_client` transcript, any external port-scan result against the host.
+The boundary is written down because both skills read the same files. `senior-supply-chain-audit` routes "host or runner hardening, secret storage and masking, OIDC credential design, network exposure" to this skill by name; this skill routes "pinned action, locked dependency, SBOM, provenance, signature" to it. A workflow YAML is read by both for different properties: supply-chain asks *what is pinned and what may the token do*, this skill asks *where the job runs and what it can reach*. If you cannot tell which side a finding is on, it is the property that decided it, not the file it lives in.
 
-## Phase 4 — Host and OS hardening
+## Rule map - what the scanner fails
 
-1. Run the applicable CIS Benchmark with a tool that produces machine-readable output (`oscap`, `lynis audit system`, `cis-cat`, cloud-native benchmark jobs) and keep the report.
-2. Patch: confirm no pending security updates (`apt-get -s upgrade` / `Get-WindowsUpdate` equivalent) and that the kernel or OS release is inside vendor support.
-3. Disable unneeded services, mount options, and kernel modules: `systemctl list-unit-files --state=enabled`, check `noexec,nosuid,nodev` on `/tmp`, `/var/tmp`, `/dev/shm`.
-4. Secure the boot and privilege path: verified boot, disabled interactive root login, SSH `PermitRootLogin no`, `PasswordAuthentication no`, and a modern `KexAlgorithms`/`Ciphers` set.
-5. Enforce time synchronisation; unsigned or skewed clocks break TLS, token validation, and audit trails.
-6. Restrict local privilege escalation surface: audit setuid binaries and sudoers rules — `find / -perm -4000 -type f 2>/dev/null` and `sudo -l` per account.
-7. Verify file-integrity and audit logging is on and writing: `auditctl -l`, `auditd` status, destination reachable.
-8. EVIDENCE: CIS/Lynis report before and after, `sshd -T` output, setuid inventory, auditd status.
+Severity is assigned in the script and is not editable in the register. Every rule writes one row in the findings artefact.
 
-## Phase 5 — Container and orchestration hardening
+**Secret material on disk**
 
-1. Confirm images run as non-root with a read-only root filesystem and no `privileged: true` ([NIST SP 800-190](https://csrc.nist.gov/pubs/sp/800/190/final)).
-2. Enumerate every workload requesting `hostPath`, `hostNetwork`, `hostPID`, or added capabilities: `kubectl get pods -A -o json | jq '.. | objects | select(.securityContext?)'`.
-3. Verify the container image digest is pinned, not a floating tag, and that the running digest matches the reviewed digest.
-4. Confirm namespace-level controls: default-deny NetworkPolicy, Pod Security admission at `restricted` where feasible, resource limits set so a runaway pod does not starve the node.
-5. Verify secrets are mounted from a real secret store, not baked into the image or passed as plain env in the manifest.
-6. Check the admission layer actually rejects a deliberately bad manifest (a test pod with `privileged: true`) — a policy that has never blocked anything is unverified.
-7. EVIDENCE: `kubectl get pod -o yaml` excerpt showing `securityContext`, the admission denial message for the test pod, digest list.
+| Rule | Sev | Failure it proves | Fix direction |
+|---|---|---|---|
+| `SEC-PRIVATE-KEY` | Critical | A private key file or an inline `-----BEGIN ... PRIVATE KEY-----` block is present and not ignored | Move it to a secret store, remove it from the tree, **rotate it** |
+| `SEC-DOTENV` | Critical | A `.env*` file (not `*.example`) is present and not ignored | Inject at runtime; keep only `.env.example` with placeholders |
+| `SEC-TFSTATE` | Critical | Terraform state is present and not ignored | It holds plaintext resource attributes; move state to an encrypted backend, rotate what leaked |
+| `SEC-AWS-KEY` | Critical | An AWS access key id literal is in the tree | Deactivate the key, then rotate; history rewriting is not remediation |
+| `SEC-LITERAL-CRED` | High | A password, token or API key appears with a literal value (redacted in the report) | Read from the environment or the manager |
+| `SEC-URL-CRED` | High | A credential is embedded in a URL (`scheme://user:pass@host`) | Remove it from the URL; URLs are logged |
 
-## Phase 6 — Data, transport, and service hardening
+**Pipeline trust and secrets**
 
-1. Verify encryption in transit between every tier, not just at the edge; a TLS front door with cleartext database traffic fails the control.
-2. Verify encryption at rest for volumes, buckets, and backups, and record the key owner.
-3. Confirm database access is authenticated per service with its own credential and least-privilege grants; shared "app" superusers are a finding.
-4. Confirm backups exist, are encrypted, and have been restore-tested recently — an untested backup is a hypothesis.
-5. Harden the HTTP layer per the OWASP guidance in use: security headers, request size limits, timeouts, and disabled directory listing ([OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/)).
-6. Confirm debug endpoints, admin consoles, metrics, and profiling are not publicly reachable (`/actuator`, `/debug`, `/metrics`, `/_profiler`).
-7. EVIDENCE: TLS handshake transcripts between tiers, encryption configuration output, restore-test log, HTTP header dump (`curl -sI https://HOST/`).
+| Rule | Sev | Failure it proves | Fix direction |
+|---|---|---|---|
+| `CIC-SECRET-PRINT` | Critical | A step echoes a `secrets.*` expression, or writes it to a file | Masking is not containment; pass it as an env var to the one step that needs it |
+| `CIC-OIDC-UNSCOPED` | Critical | An `AssumeRoleWithWebIdentity` trust policy has no repo-scoped `sub` condition | Scope it to `repo:<org>/<repo>:ref:...` or `:environment:`; anyone else can assume it |
+| `CIC-IAM-STAR` | High | An IAM statement allows `Action: "*"` | Narrow to the actions used; confirm the statement's `Effect` before accepting |
+| `CIC-SELFHOSTED` | Medium | `runs-on: self-hosted` | A persistent runner is remote code execution as its user; make it ephemeral and private-repo only |
+| `CIC-DEBUG` | Medium | `ACTIONS_STEP_DEBUG` / `ACTIONS_RUNNER_DEBUG` is true | Step traces can expose expanded values; remove before the next run |
 
-## Phase 7 — Detection, verification, and change control
+**Container runtime**
 
-1. Verify the hardening produced no functional regression: run the smoke or contract suite and record the result.
-2. Verify logging captures authentication events, privilege changes, and control-plane writes, and that the sink is separate from the host.
-3. Re-run the benchmark or scanner that produced the original findings and attach the new report showing each finding closed, accepted, or compensating-controlled.
-4. Produce a rollback plan for every change, naming the exact command, so a hardening step that broke production can be reversed in minutes.
-5. Record residual risk and accepted exceptions with an owner and an expiry date — exceptions without expiry become the permanent posture.
-6. EVIDENCE: smoke suite result, before/after benchmark reports, rollback commands, exception register.
+| Rule | Sev | Failure it proves | Fix direction |
+|---|---|---|---|
+| `CTR-PRIVILEGED` | Critical | `privileged: true` | Full host device and kernel access; remove it and add the one capability needed |
+| `CTR-DOCKERSOCK` | Critical | `/var/run/docker.sock` mounted into a container | Root-equivalent; use a scoped API proxy or drop the mount |
+| `CTR-DOCKERD-TCP` | Critical | Daemon reachable over TCP (`tcp://` in `hosts`, `-H`, `DOCKER_HOST`) | Unauthenticated root-equivalent API; use the local socket |
+| `CTR-HOSTNS` | High | `network_mode/pid/ipc: host` or `hostNetwork/hostPID/hostIPC: true` | The namespace boundary is gone; remove it |
+| `CTR-CAP` | High | A dangerous capability is added (`SYS_ADMIN`, `SYS_PTRACE`, `NET_ADMIN`, `SYS_MODULE`, ...) | Drop all, add only what the workload provably needs |
+| `CTR-ROOTUSER` | High | The container runs as uid 0: `user: root`, `runAsUser: 0`, `runAsNonRoot: false`, or a Dockerfile with no `USER` in its final stage | Create a numeric non-root user in the image and set it |
+| `CTR-HOSTPATH-ROOT` | High | `hostPath` mount of `/`, `/etc`, `/proc` or `/var/run` | Mount the narrowest path, read-only, or copy the data in |
+| `CTR-DBPORT` | High | A database port (5432, 3306, 6379, 27017, 9200, ...) is published on every interface | Bind `127.0.0.1:` or keep it on the internal network |
+| `CTR-PRIVESC` | Medium | `allowPrivilegeEscalation: true` | A setuid binary raises privilege; set it false |
+| `CTR-SECCOMP` | Medium | `seccomp` or `apparmor` unconfined | Restore the default profile |
 
-## Phase 8 — Sustain the hardened state
+**Remote access, privilege, audit**
 
-1. Encode every change in the configuration-management or infrastructure source, not only on the running host; a manual fix drifts on the next rebuild.
-2. Re-run the benchmark automatically after the next deployment and compare the report against the approved baseline.
-3. Configure drift detection that reports differences, not only outright failures — a changed control is a finding even when the control still exists.
-4. Record each control's owner and review cadence; unowned controls decay silently between audits.
-5. Re-verify after every base image, OS, library, or platform upgrade, because hardening baselines are version-specific.
-6. Confirm the hardened image or template is what the autoscaler actually launches — check the running digest, not the repository tag.
-7. EVIDENCE: IaC or config-management diff, post-deploy scan comparison, drift alert configuration, running digest list.
+| Rule | Sev | Failure it proves | Fix direction |
+|---|---|---|---|
+| `HOST-SSHD-ROOT` | High | `PermitRootLogin yes` | `no`, and re-read with `sshd -T` |
+| `HOST-SSHD-PASSWD` | High | `PasswordAuthentication yes` | `no`; keep keys or certificates, and keep a break-glass path |
+| `HOST-SSHD-EMPTY` | Critical | `PermitEmptyPasswords yes` | `no`; an empty password is an unauthenticated login |
+| `HOST-SSHD-WEAK` | Medium | A broken algorithm is enabled (`3des-cbc`, `arcfour`, `diffie-hellman-group1-sha1`, `hmac-md5`, ...) | Remove it from the list; confirm with `ssh -Q` on the host |
+| `HOST-SUDO-NOPASS` | High | `NOPASSWD: ALL` in a sudoers file | Passwordless full sudo is root for any process in that account |
+| `HOST-AUDIT-OFF` | High | `-e 0` in audit rules, or `max_log_file_action = ignore` | Enable audit and keep the log |
+
+**Transport**
+
+| Rule | Sev | Failure it proves | Fix direction |
+|---|---|---|---|
+| `TLS-LEGACY` | High | `TLSv1` or `TLSv1.1` (or SSLv2/v3) enabled on a listener | TLS 1.0 and 1.1 are formally deprecated ([RFC 8996](https://www.rfc-editor.org/rfc/rfc8996.html)); require 1.2+ |
+| `TLS-WEAKCIPHER` | High | A `!`-excluded-broken suite is actually enabled (`RC4`, `3DES`, `NULL`, `EXPORT`, `MD5`) | Remove it from the enabled set; `!aNULL:!MD5` is a correct exclusion, not a finding |
+| `TLS-VERIFY-OFF` | Critical | Certificate verification disabled (`verify=False`, `curl -k`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `insecure_skip_verify: true`) | An unauthenticated peer is an interceptable channel; fix the trust store instead |
+
+The scanner does not traverse `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv` or `.work`, skips binaries and files over 1.5 MB, and never prints a secret value - a matched credential is reported redacted with its length. Its `.gitignore` handling is a line match, not git's full grammar: when the answer matters, confirm with `git check-ignore -v <path>` and record that output.
+
+## Live controls - the half a snapshot cannot decide
+
+These nine rows are required in the register for every target, and `not-applicable` needs a reason that names what does not exist here. The gate checks the shape of each row; it cannot prove the output came from the named host, and the report labels every such row **unreplayed**.
+
+| Control | What it proves | Evidence the row needs |
+|---|---|---|
+| `LC-BASELINE` | The pre-change state was captured before any change | `templates/CONTROL-BASELINE.md` filled; identity lines and a dated observation |
+| `LC-LISTENERS` | Every listening socket has a named consumer | `ss -tulpn` / `Get-NetTCPConnection -State Listen` output, each line justified |
+| `LC-FIREWALL` | Every layer that can admit traffic was enumerated **and blocked something** | the per-layer list plus the refused attempt (`negative_test` is required) |
+| `LC-IDENTITY` | Standing admin reduced, break-glass path named, owned and monitored | group membership before and after, and the emergency path |
+| `LC-MFA` | MFA is enforced, not configured | a login attempt without the second factor was made and refused |
+| `LC-AUDITLOG` | Auth and privilege events reach an off-host sink | the event generated **and observed arriving** at the sink |
+| `LC-RECOVERY` | A backup was restored, not merely configured | a file restored and a hash match |
+| `LC-ROLLBACK` | Every change can be reversed, and nothing broke | `templates/CHANGE-PLAN.md` per change, the smoke suite result |
+| `LC-DRIFT` | The hardened state is what the next build launches | the image/template/IaC change, and the running digest matching the reviewed one |
+
+`read_from` is `effective` or `file`. `file` is rejected without `effective_command`, because a config file and the running service disagree whenever cloud-init, a container entrypoint or a config-management run rewrites it on boot. That is the difference between "I disabled it" and "it is disabled".
+
+## Phase 1 - Baseline before touching anything
+
+1. Fill `templates/CONTROL-BASELINE.md` on the target: OS and kernel, image digest, cloud account and region, listening set, every firewall layer, identities and privileged groups, credential material on disk, scheduled work, effective `sshd`, audit, backup and last restore.
+2. Duplicate the identity block and lines 1, 2, 3 and 13 into the register **before** the first change. After the first restart the before state is gone; a baseline captured afterwards cannot prove anything moved.
+3. Name every layer that can admit traffic - host firewall, cloud security group, load balancer listener, CDN origin, Kubernetes NetworkPolicy. A host firewall while the security group publishes the port is not a control.
+4. Record the shell with every observation. An empty result from a command that did not run is not evidence, and "no listeners" is the most dangerous false pass in this skill.
+5. If the target is a repository with no reachable deployment, say so and read the next section. Do not invent live evidence.
+
+`EVIDENCE:` `.work/<run>/out/control-baseline.md` (from the template), its rows transcribed into `docs/security/hardening-register.json`, and the gate's exit code from `-Verify`.
+
+## Phase 2 - Identity, privilege and credentials
+
+1. Enumerate privileged accounts and standing admin; replace standing rights with time-bound elevation ([NIST SP 800-53](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) AC-6). Keep one documented break-glass path; removing every admin path makes the next incident undebuggable.
+2. Enforce MFA on every administrative path and prove it by attempting a login without the second factor and capturing the refusal. A policy page is not a control.
+3. Find credential material: run the gate's `SEC-*` rules, then `git log --all --oneline -- .env id_rsa '*.pem'` for what history still holds. Record that command and its output as a manual row (`"source": "manual"`, with `command`).
+4. Rotate rather than rewrite: issue the new credential, deploy it, **then revoke the old one and confirm the old one no longer authenticates**. Record the revocation check, never the secret value.
+5. Move secrets to a manager or an injected environment. Nothing may be baked into an image layer: layers are readable by anyone who can pull the image ([OWASP Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)).
+6. Replace long-lived keys with federated identity where the platform supports it, and scope the OIDC trust to this repository and ref (`CIC-OIDC-UNSCOPED` is the failure it prevents).
+
+`EVIDENCE:` the register rows for every `SEC-*` and `CIC-OIDC-*` finding, `LC-MFA`, `LC-IDENTITY`, and `git log --all` output appended to `.work/<run>/out/credentials-history.txt`.
+
+## Phase 3 - Exposure, transport and runtime
+
+1. Reduce the listening set: every socket in `ss -tulpn` has a named consumer and a reason. Bind administrative interfaces to loopback or a private network.
+2. Prove the firewall blocks: from an allowed but unprivileged position, attempt a port that should be denied and record the refusal in `LC-FIREWALL.negative_test`. A rule that has never refused anything may not be loaded.
+3. Verify TLS on the live endpoint, not in the config: `openssl s_client -connect HOST:443 -servername HOST < /dev/null` in bash (in PowerShell, `"Q" | openssl s_client ... -servername HOST` - the pipe closes stdin). Check protocol, cipher, chain, expiry and hostname. Then repeat it between the tiers: TLS terminated at the load balancer with cleartext traffic to the database passes a public-endpoint check and fails the control.
+4. Fix the runtime before the manifest: numeric non-root `USER` in the final image stage, `cap_drop: ALL`, `read_only: true`, `no-new-privileges`, no host namespace, no runtime socket. The manifest cannot grant less than the image allows.
+5. Confirm the running digest matches the reviewed image, and that the hardened template is what the autoscaler launches - not only what is running now.
+6. Never disable certificate verification to make a service start (`TLS-VERIFY-OFF`). An unauthenticated peer makes every token and credential on that channel interceptable.
+
+`EVIDENCE:` post-change `ss -tulpn` / `Get-NetTCPConnection` output, the `openssl s_client` transcript, the register rows for `CTR-*`, `TLS-*`, `HOST-*`, and the running digest list.
+
+## Phase 4 - Pipeline trust and secret handling
+
+1. Decide where each job runs and what it can reach. A self-hosted runner on a repository that accepts external pull requests is remote code execution as the runner's user (`CIC-SELFHOSTED`).
+2. Check that no step prints a secret (`CIC-SECRET-PRINT`). Masking hides a value in the log it was masked in; it does not stop the value being written to a file, an artifact or an error message.
+3. Verify the runner's identity is not shared across trust levels: separate runner groups, separate credentials, and no long-lived cloud key on a box that builds untrusted code.
+4. Read the OIDC trust policy, not the caller: the `sub` condition is what limits which repository, branch or environment may assume the role (`CIC-OIDC-UNSCOPED`).
+5. Confirm the pipeline token and the cloud role are scoped per job, and that production deploys require an environment gate rather than a branch push.
+6. Action pinning, trigger selection and the workflow `permissions:` block belong to `senior-supply-chain-audit`. Record the handoff; do not duplicate its rules here.
+
+`EVIDENCE:` the register rows for every `CIC-*` finding, the trust-policy file path, and the runner inventory (a named runner, its scope and whether it is ephemeral).
+
+## Phase 5 - Prove, recover, sustain
+
+1. Run the smoke or contract suite after every change and record the result in `LC-ROLLBACK`. A hardening change that broke a user path is not a hardening change.
+2. Restore a file from a backup and compare the hash (`LC-RECOVERY`). An untested backup is a hypothesis; it fails on key mismatch or missing permission exactly when it is needed.
+3. Close each finding with a disposition: `fix` (only when the rescan no longer reports it), `accept` (owner, compensating control, unexpired date), or `false-positive` (the check that cleared it).
+4. Encode every change where the next build reads it - IaC, image build, template - not only on the running host, and verify the running artifact matches.
+5. Re-run the gate after any base-image, OS or platform upgrade; a baseline is version-specific.
+6. Generate the report with the gate, never by hand: `.work/<run>/out/hardening-report.md` is produced from the register, so it cannot claim a control the register does not carry.
+
+`EVIDENCE:` `.work/<run>/out/hardening-gate-result.json`, `.work/<run>/out/hardening-report.md`, the smoke suite output, and exit 0 from `-Verify`.
+
+## Snapshot-only runs
+
+A repository review with no reachable deployment is a legitimate, limited run: the nine live controls are recorded as `not-applicable`, each with a reason naming what does not exist here (no deployed host was provided; the target is a source tree). The claim that may then be made is **"the repository's configuration surface passes the gate"** - never "the system is hardened". The generated report shows the exclusions, so a reviewer can see the difference.
+
+If the owner asked to harden a running system and you have no access to it, that is case 4 below: stop and say so. Do not convert an access problem into a repository review and call it done.
+
+## Kill the default
+
+- A hardening report without `hardening-register.json` and a recorded exit code is **not** a report. Delete it or convert every claim into a register row.
+- No finding is closed by a sentence. `fix` is valid only when the rescan no longer reports it; the gate exits 1 on a claimed fix it can still see (`V-FIND-FIXED-PRESENT`).
+- "Verified" means the live-control row names a command, a shell, how it was read and the output. A prose assertion, a screenshot of a dashboard, or "confirmed by the platform team" is not a row.
+- A control read from a file is not verified when an effective read exists (`V-LIVE-EFFECTIVE`).
+- Severity is not editable: the catalogue in the script owns it, and a re-tagged row fails (`V-SEVERITY`).
+- `TODO`, `TBD`, `unknown`, `n/a` and empty fields are refused, not read as answers. If you do not know, the row stays unevidenced and the gate stays red.
+- If the gate cannot run, the report says `NOT CHECKED` and stops. It does not degrade into advice.
+
+## Stop conditions - stop, do not guess
+
+1. **The target is not the system the owner named**, or it lies outside the workspace. Stop; do not scan a directory you were not pointed at.
+2. **A secret value was found.** Never paste it anywhere: report the variable or path and `<redacted, N chars>`. Rotate first, then continue the review. If rotation needs an account you do not hold, stop and say which account.
+3. **No baseline exists and the change already ran.** The before state is gone. Record `unverified` for that control rather than reconstructing it from memory, and say which evidence was destroyed.
+4. **Live access is unavailable.** Mark the control `unverified` and stop. Do not claim hardening from a snapshot; see "Snapshot-only runs" for the one claim a snapshot supports.
+5. **The gate exits 2.** The command, the path or an argument is wrong. Fix the command; a usage error is never a pass.
+6. **A change would remove the last administrator path.** Stop. A monitored break-glass path must exist first.
+7. **A rollback cannot be written as a runnable command.** Stop before applying; an irreversible hardening change needs a window and an owner's decision, not a footnote.
+8. **A backup is the only recovery path and it has never been restored.** `LC-RECOVERY` cannot be `verified`; do not remove or rotate anything that depends on it.
+9. **A control has never blocked a known-bad input.** Mark it unverified and run the negative test. A policy that has never refused anything may not be loaded.
+10. **A finding has no owner.** Stop at the disposition step; do not invent one. An unowned finding is an open risk.
 
 ## Definition of done
 
-- Every claimed control was re-read from the live system after the change, from effective configuration rather than files on disk.
-- A before-and-after benchmark report exists for the same scanner, profile, and benchmark version.
-- Functional smoke or contract tests pass after hardening, with the result recorded.
-- Each exception has an owner, a compensating control, and an expiry date.
-- Every change has a named rollback command that has been rehearsed or is trivially reversible.
+- The scan ran against the named target and its exit code is recorded.
+- Every finding has a disposition, an owner and a note; every `fix` is absent from the rescan; every `accept` has a control and an unexpired date; the verifier exits 0.
+- All nine live controls are `verified` or `not-applicable` with a reason; no `verified` row was read from a file without an effective command.
+- Every claimed control was re-read from the live system after the change, from effective configuration.
+- The smoke suite passed after the last change, and every change has a runnable rollback command.
+- The report was generated by the gate and its result matches the exit code.
 
-## Evidence to record
+## Required artefacts
 
-| Phase | Artifact |
-|---|---|
-| 1 | Timestamped baseline: sockets, identities, credentials, cron, firewall |
-| 2 | MFA denial transcript; disabled-account list; rotation log; key permission listing |
-| 3 | Post-change socket list; `openssl s_client` transcripts; external scan result |
-| 4 | CIS/Lynis before-and-after reports; `sshd -T`; setuid inventory |
-| 5 | Pod securityContext excerpt; admission denial message; pinned digests |
-| 6 | Inter-tier TLS transcripts; encryption config; restore-test log; header dump |
-| 7 | Smoke result; closed/exception finding list; rollback commands |
+| Artefact | Path | Produced by | Checked by |
+|---|---|---|---|
+| Scan result | `.work/<run>/out/hardening-gate-result.json` | `hardening-gate.ps1` | its own `result` / `exit_code` |
+| Generated report | `.work/<run>/out/hardening-report.md` | `hardening-gate.ps1` | regenerated, never authored |
+| Register | `docs/security/hardening-register.json` (or `-Register <path>`) | `-InitRegister`, then a person | `-Verify` |
+| Baseline sheet | `.work/<run>/out/control-baseline.md` | `templates/CONTROL-BASELINE.md` | rows transcribed into `LC-BASELINE` |
+| Change plan | `.work/<run>/out/change-plan.md` | `templates/CHANGE-PLAN.md` | rollback + result transcribed into `LC-ROLLBACK` |
+| Credential history | `.work/<run>/out/credentials-history.txt` | `git log --all --oneline -- <paths>` | manual register row with its `command` |
 
-## Failure modes a naive reviewer misses
+## Prove the gate still fails
 
-1. **Reporting intent as state.** "PasswordAuthentication no" was set in a config file that a cloud-init override rewrites on boot. Always read effective configuration from the running service (`sshd -T`), not the file.
-2. **Hardening the wrong layer.** Firewalling the host while the cloud security group still publishes the port directly to the internet. Enumerate every layer that can admit traffic.
-3. **Checklist theatre.** A passing CIS score from a tool whose profile is scoped to a subset (level 1 only, or a single module) is reported as full compliance.
-4. **Secret rotation without revocation.** A new key is issued but the old key stays valid; the exposure window never closes.
-5. **Encryption in transit only at the edge.** TLS terminates at the load balancer and traffic continues in cleartext to the database, a fact usually visible only by capturing inter-tier traffic.
-6. **Backups assumed testable.** Backups are configured, never restored; the restore fails on encryption key mismatch or missing IAM permission exactly when needed.
-7. **Break-glass removal.** Every standing admin account is deleted, so the next incident is undebuggable. Keep a documented, monitored emergency path.
-8. **Control that never blocks.** An admission policy, WAF rule, or network policy that has never been observed rejecting a known-bad input may not be loaded at all.
-9. **Drift after the audit.** The hardened container is replaced by an autoscaler using an old image, or a config-management run reverts the change. Verify that the control is enforced at build/template level, not only on the running instance.
-10. **Verification that destroys evidence.** Rotating logs, rebuilding hosts, or redeploying before capturing the baseline means the "before" state can never be compared.
+`scripts/selftest.ps1` runs the gate against the bundled fixtures and crafted registers: one clean fixture, five failing fixtures, a rule-coverage assertion, seven register-state cases, seven finding-disposition cases (a claimed fix still present, the same fix once gone, accept without expiry, an expired accept, a `TODO`, and a severity downgrade) and two usage cases. It exits 0 only when every case matches its expected exit code.
+
+```powershell
+pwsh -NoProfile -File "$SKILL\scripts\selftest.ps1" -OutDir ".work/<run>/out/selftest"
+# exit 0 = 23/23 cases and 30/30 rules exercised; exit 1 = the gate or the verifier regressed
+```
+
+The fixtures are `scripts/fixtures/pass/minimal` (clean) and `fail/{single,secrets,container,ci-oidc,exposure}`. Every rule in the catalogue must fire in at least one fixture; a rule with no fixture fails the coverage case, because an untested rule is a rule that may not work. Run the selftest after editing the scanner.
+
+## Unverified in this skill's own text
+
+These were **not** executed on the host that wrote this revision. Confirm the flags or the presence of the tool before quoting them:
+
+- `pwsh` is not installed on the authoring host (`Get-Command pwsh` returned nothing); both scripts were exercised under Windows PowerShell 5.1 (`$PSVersionTable.PSVersion` = 5.1.26100). They are written to run on both.
+- `sshd -T`, `nginx -T`, `auditctl -l`, `ss`, `nft`, `ufw`, `oscap`, `lynis`, `cis-cat`, `kube-bench`, `kubectl`, `docker inspect`: standard, but not run here. `sshd -T` on the Win32-OpenSSH port is version-dependent - confirm with `sshd -?` first.
+- Cloud inventory commands (`aws iam list-users`, `gcloud projects get-iam-policy`, `az role assignment list`): not run here; they need credentials and will fail closed without them. A failed cloud call is `unverified`, never "no findings".
+- `gh repo view --json visibility` and the branch-protection API: not run here.
+- The failure modes this skill prevents are stated as checks in the rule map, the live controls, the phases and the stop conditions; none is repeated here as a list.
 
 ## Sources
 
-- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks) — per-platform check/remediation/audit structure.
-- [CIS Controls](https://www.cisecurity.org/controls) — prioritised safeguards with implementation groups; the enumerated list is the [18 CIS Critical Security Controls](https://www.cisecurity.org/controls/cis-controls-list).
-- [NIST SP 800-53 Revision 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) — AC, SC, AU, CM control families used above.
-- [NIST SP 800-190, Application Container Security Guide](https://csrc.nist.gov/pubs/sp/800/190/final) — image, registry, orchestrator, and host hardening.
-- [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/) — TLS, headers, and transport guidance.
-- [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html) — storage, rotation, and injection of secrets.
-- [OWASP Application Security Verification Standard](https://owasp.org/www-project-application-security-verification-standard/) — verification levels to harden against.
-- [AWS Well-Architected Framework — Security Pillar](https://aws.amazon.com/architecture/well-architected/) — cloud identity, detection, and infrastructure protection.
-- [NIST SP 800-218, SSDF](https://csrc.nist.gov/pubs/sp/800/218/final) — configuration management and protective-technology practices.
-- [12-Factor App](https://12factor.net/) — config, backing services, and disposability as hardening constraints.
+- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks) - the check / remediation / audit structure this skill follows.
+- [CIS Controls](https://www.cisecurity.org/controls) - prioritised safeguards; the list is the [18 CIS Critical Security Controls](https://www.cisecurity.org/controls/cis-controls-list).
+- [NIST SP 800-53 Rev. 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) - AC-2, AC-6, SC-7, AU and CM control families used above.
+- [NIST SP 800-190](https://csrc.nist.gov/pubs/sp/800/190/final) - container image, registry, orchestrator and host hardening.
+- [NIST SP 800-218, SSDF](https://csrc.nist.gov/pubs/sp/800/218/final) - configuration management and protective technology practices.
+- [RFC 8996](https://www.rfc-editor.org/rfc/rfc8996.html) - deprecation of TLS 1.0 and TLS 1.1, the basis for requiring 1.2+.
+- [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html) - storage, rotation, revocation and injection.
+- [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/) - transport and configuration guidance.
+- [OWASP ASVS](https://owasp.org/www-project-application-security-verification-standard/) - the verification levels an application hardening claim is measured against.
+- [AWS Well-Architected Framework - Security Pillar](https://aws.amazon.com/architecture/well-architected/) - identity, detection and infrastructure protection in a cloud account.
+- [12-Factor App](https://12factor.net/) - config in the environment, disposability, and the build/release/run split that makes a baked secret a design error.
