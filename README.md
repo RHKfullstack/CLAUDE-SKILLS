@@ -1,6 +1,6 @@
 # Agent Skills
 
-50 portable agent skills in the canonical `SKILL.md` format: two for design, three stack bridges, eighteen senior engineering audits, seven game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
+55 portable agent skills in the canonical `SKILL.md` format: two for design, two for building apps (`webapp-build`, `desktop-build`), three stack bridges, eighteen senior engineering audits, ten game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
 
 Written to be **model- and tool-agnostic**. The instructions are plain markdown with YAML frontmatter - no plugin runtime, no SDK, no build step required - so the same files work in Claude Code, the Claude apps, the Agent SDK, and any other agent that can read a file.
 
@@ -45,6 +45,16 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 | `ui-design` | Web visual craft: tokens, spacing rhythm, the eight component states, the rejection list, the pass/fail rubric, the screenshot-critique loop. |
 | `windows-vm-studio` | Repeated clean screen captures of real Windows are needed; the host machine is busy or must never be touched; a demo must show a real OS without leaking owner data; or captures must be re-shootable at any time. |
 | `senior-frontend-engineering` | React correctness, WCAG 2.2 AA, Core Web Vitals budgets, browser-level proof, client security, i18n. |
+
+### Build apps and games
+
+| Skill | Use when |
+|---|---|
+| `webapp-build` | Building a web app, dashboard, admin panel, internal tool, booking system or store front with screens and saved data. Ships an app spec, a React starter with an IndexedDB store, and `check-app.mjs`, which clicks every control and runs every flow in Chrome. |
+| `desktop-build` | Building a desktop app for Windows, macOS or Linux. Turns a `webapp-build` app into a locked-down Electron app, packages it, and runs `check-app.mjs --exe` on the packaged app, with data surviving a restart. |
+| `game-art-pipeline` | A game needs characters, enemies, bosses, props, effects or world scenes, or a build shows shapes or one flat background where art should be. |
+| `game-engine-web` | Building a browser or HTML5 game, or a game is one HTML file drawing shapes on a canvas. Phaser 4 and Vite, proven in headless Chrome with `check-runtime.mjs`. |
+| `game-genre-idle-rpg` | Building an idle, AFK or auto-battler RPG: hero teams, stages and bosses, gear and loot, pets, chests, offline income. `check-rpg.mjs` plays the chapters as a scripted player. |
 
 ### Stack
 
@@ -97,7 +107,7 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 https://github.com/RHKfullstack/CLAUDE-SKILLS.git
 ```
 
-The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 50 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
+The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 55 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
 
 > Without `dsh.bundle` the installer reports *"This package declares no bundle, so it cannot be managed as a plugin"* - the bundle was added in 1.1.0.
 

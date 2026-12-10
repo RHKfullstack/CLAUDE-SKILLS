@@ -1,6 +1,6 @@
 {
   "name": "@rhkfullstack/agent-skills",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "48 portable agent skills in the canonical SKILL.md format, with generated adapters for Claude Code, Cursor, Copilot and AGENTS.md-reading agents, and a DSH bundle so the same repository also installs as a DeepSeek Harness plugin.",
   "type": "module",

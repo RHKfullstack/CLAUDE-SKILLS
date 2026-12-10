@@ -18,7 +18,7 @@ Pick the section for your tool. Nothing here installs a dependency; the skills a
 ```
 
 ```powershell
-# Windows: copy all 50
+# Windows: copy all 55
 Copy-Item -Recurse skills\* "$env:USERPROFILE\.claude\skills\"
 ```
 
@@ -84,7 +84,7 @@ If a tool can read a file on demand, it can use these skills. Give it `adapters/
 
 ## Verify the install
 
-- The index lists **50** skills.
+- The index lists **55** skills.
 - Every `SKILL.md` starts with `---` on line 1 (no BOM - a byte-order mark breaks YAML parsing; the adapter script strips one, but some tools do not).
 - A spot check: ask the agent to load `senior-code-review` and confirm it returns the procedure, not a summary.
 
