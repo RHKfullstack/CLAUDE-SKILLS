@@ -52,9 +52,9 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 |---|---|
 | `webapp-build` | Building a web app, dashboard, admin panel, internal tool, booking system or store front with screens and saved data. Ships an app spec, a React starter with an IndexedDB store, and `check-app.mjs`, which clicks every control and runs every flow in Chrome. |
 | `desktop-build` | Building a desktop app for Windows, macOS or Linux. Turns a `webapp-build` app into a locked-down Electron app, packages it, and runs `check-app.mjs --exe` on the packaged app, with data surviving a restart. |
-| `game-art-pipeline` | A game needs characters, enemies, bosses, props, effects or world scenes, or a build shows shapes or one flat background where art should be. |
+| `game-art-pipeline` | A game needs characters, enemies, bosses, props, effects or world scenes, or a build shows shapes or one flat background where art should be. Also custom music and a sound of its own for every fighter. |
 | `game-engine-web` | Building a browser or HTML5 game, or a game is one HTML file drawing shapes on a canvas. Phaser 4 and Vite, proven in headless Chrome with `check-runtime.mjs`. |
-| `game-engine-godot` | Building a 3D game, a game `.exe`, or any game whose characters must move like living bodies, in the style the owner asks for. Godot 4 and Blender from the command line, an installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which measures the characters in the running game. |
+| `game-engine-godot` | Building a 3D game, in a browser or as an `.exe`, or any game whose characters must move like living bodies, in the style the owner asks for. Godot 4 and Blender from the command line, an installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which measures the characters in the running game. |
 | `game-genre-idle-rpg` | Building an idle, AFK or auto-battler RPG: hero teams, stages and bosses, gear and loot, pets, chests, offline income. `check-rpg.mjs` plays the chapters as a scripted player. |
 
 ### Stack
