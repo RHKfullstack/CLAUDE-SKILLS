@@ -1,6 +1,6 @@
 # Agent Skills
 
-57 portable agent skills in the canonical `SKILL.md` format: two for design, three for building apps (`webapp-build`, `desktop-build`, `mobile-build`), three stack bridges, eighteen senior engineering audits, eleven game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
+58 portable agent skills in the canonical `SKILL.md` format: two for design, three for building apps (`webapp-build`, `desktop-build`, `mobile-build`), three stack bridges, eighteen senior engineering audits, twelve game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
 
 Written to be **model- and tool-agnostic**. The instructions are plain markdown with YAML frontmatter - no plugin runtime, no SDK, no build step required - so the same files work in Claude Code, the Claude apps, the Agent SDK, and any other agent that can read a file.
 
@@ -54,7 +54,8 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 | `desktop-build` | Building a desktop app for Windows, macOS or Linux. Turns a `webapp-build` app into a locked-down Electron app, packages it, and runs `check-app.mjs --exe` on the packaged app, with data surviving a restart. |
 | `game-art-pipeline` | A game needs characters, enemies, bosses, props, effects or world scenes, or a build shows shapes or one flat background where art should be. Also custom music and a sound of its own for every fighter. |
 | `game-engine-web` | Building a browser or HTML5 game, or a game is one HTML file drawing shapes on a canvas. Phaser 4 and Vite, proven in headless Chrome with `check-runtime.mjs`. |
-| `game-engine-godot` | Building a 3D game, in a browser or as an `.exe`, or any game whose characters must move like living bodies, in the style the owner asks for. Godot 4 and Blender from the command line, an installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which measures the characters in the running game. |
+| `game-living-2d` | Building a 2D or cartoon game whose characters must live, or 2D characters look stiff or only slide. Cuts one picture into parts, puts bones in it and moves it in Phaser 4, with a motion board for the owner and `check-puppets.mjs`. |
+| `game-engine-godot` | Building a 3D game, in a browser or as an `.exe`, whose characters must move like living bodies, in the style the owner asks for. Godot 4 and Blender from the command line, an installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which measures the characters in the running game. |
 | `game-genre-idle-rpg` | Building an idle, AFK or auto-battler RPG: hero teams, stages and bosses, gear and loot, pets, chests, offline income. `check-rpg.mjs` plays the chapters as a scripted player. |
 
 ### Stack
@@ -108,7 +109,7 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 https://github.com/RHKfullstack/CLAUDE-SKILLS.git
 ```
 
-The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 57 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
+The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 58 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
 
 > Without `dsh.bundle` the installer reports *"This package declares no bundle, so it cannot be managed as a plugin"* - the bundle was added in 1.1.0.
 
