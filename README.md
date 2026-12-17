@@ -1,6 +1,6 @@
 # Agent Skills
 
-58 portable agent skills in the canonical `SKILL.md` format: two for design, three for building apps (`webapp-build`, `desktop-build`, `mobile-build`), three stack bridges, eighteen senior engineering audits, twelve game-production skills, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
+59 portable agent skills in the canonical `SKILL.md` format: two for design, three for building apps (`webapp-build`, `desktop-build`, `mobile-build`), three stack bridges, eighteen senior engineering audits, twelve game-production skills, character-from-picture, four iGaming skills, project-quality-chain, client-code-intake, live-preview-gate, diagram-and-wireframe, code-language-policy, context-handoff, lead-delegation, encoding-hygiene, icon-design, motion-and-video, source-verification, and three for workspace and sandbox discipline.
 
 Written to be **model- and tool-agnostic**. The instructions are plain markdown with YAML frontmatter - no plugin runtime, no SDK, no build step required - so the same files work in Claude Code, the Claude apps, the Agent SDK, and any other agent that can read a file.
 
@@ -53,9 +53,10 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 | `webapp-build` | Building a web app, dashboard, admin panel, internal tool, booking system or store front with screens and saved data. Ships an app spec, a React starter with an IndexedDB store, and `check-app.mjs`, which clicks every control and runs every flow in Chrome. |
 | `desktop-build` | Building a desktop app for Windows, macOS or Linux. Turns a `webapp-build` app into a locked-down Electron app, packages it, and runs `check-app.mjs --exe` on the packaged app, with data surviving a restart. |
 | `game-art-pipeline` | A game needs characters, enemies, bosses, props, effects or places, or a build shows shapes or one flat background where art should be. Also custom music and a sound of its own for every fighter, `check-likeness.mjs` and `check-place.mjs`, which hold a Blender-built character or place against the owner's reference picture, and `render_place.py` for the layers of a 2D place. |
+| `character-from-picture` | A character must be built from the owner's picture, for a game, a video or on its own, or a built character looks unlike its reference, looks like clay, or has eyes stuck on in profile. Works like a human artist: a four-view turnaround sheet the owner approves, a blockout, then the head and face first and the hair next, one part at a time in all four views, with `check-character.mjs --verify` as the proof that other skills accept. Opens no game engine. |
 | `game-engine-web` | Building a browser or HTML5 game, or a game is one HTML file drawing shapes on a canvas. Phaser 4 and Vite, proven in headless Chrome with `check-runtime.mjs`. |
-| `game-living-2d` | Building a 2D or cartoon game whose characters must live, or 2D characters look stiff or only slide. Builds each one in Blender after the owner's picture and films it into a sprite sheet with every clip, skill and story pose, played in Phaser 4, with a motion board for the owner and `check-puppets.mjs`, which refuses a sheet unlike the owner's picture. |
-| `game-engine-godot` | Building a 3D game, in a browser or as an `.exe`, whose characters must move like living bodies, in the style the owner asks for. Blender builds every character and place to copy the owner's reference pictures and Godot only puts them on stage. An installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which refuses a character or place unlike its reference and measures the characters in the running game. |
+| `game-living-2d` | Building a 2D or cartoon game whose characters must live, or 2D characters look stiff or only slide. Takes each model from `character-from-picture` and films it into a sprite sheet with every clip, skill and story pose, played in Phaser 4, with a motion board for the owner and `check-puppets.mjs`, which refuses a sheet unlike the owner's picture. |
+| `game-engine-godot` | Building a 3D game, in a browser or as an `.exe`, whose characters must move like living bodies, in the style the owner asks for. Characters come from `character-from-picture`, places are built in Blender after the owner's pictures, and Godot only puts them on stage. An installed-tool finder, a template driven by one design sheet, and `check-godot.mjs`, which refuses a character or place unlike its reference and measures the characters in the running game. |
 | `game-genre-idle-rpg` | Building an idle, AFK or auto-battler RPG: hero teams, stages and bosses, gear and loot, pets, chests, offline income. `check-rpg.mjs` plays the chapters as a scripted player. |
 
 ### Stack
@@ -109,7 +110,7 @@ scripts/validate-skills.mjs checks the contract and the adapter freshness
 https://github.com/RHKfullstack/CLAUDE-SKILLS.git
 ```
 
-The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 58 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
+The repository root declares `dsh.bundle.patch` - `cordis.patch.yml`, and `index.js` registers all 59 skills with each skill's own folder as its resource base. Install this way when the DSH app is running a Claude model and you want the same pack mounted there; it is the same files, no second copy to maintain.
 
 > Without `dsh.bundle` the installer reports *"This package declares no bundle, so it cannot be managed as a plugin"* - the bundle was added in 1.1.0.
 
